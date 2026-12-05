@@ -583,8 +583,8 @@ pub(crate) fn report_expired_entries(expired: &[std::path::PathBuf]) {
         return;
     }
     output::print_info(&format!(
-        "Dropped {} registry {} gone or no longer a git checkout for over {} days \
-         (nothing on disk was touched): {}.",
+        "Dropped {} registry {} (gone or no longer a git checkout for over {} days, or a \
+         removed Git worktree; nothing on disk was touched): {}.",
         expired.len(),
         output::plural(expired.len(), "entry", "entries"),
         constants::MISSING_ENTRY_GRACE_DAYS,

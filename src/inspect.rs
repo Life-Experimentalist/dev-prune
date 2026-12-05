@@ -199,7 +199,7 @@ pub fn why_not_a_candidate(repo: &RepoStatusEntry) -> Option<String> {
         SkipReason::NoBloat => {
             Some("No dependency or build folder large enough to remove was found here.".to_string())
         }
-        SkipReason::PathMissing => Some("The folder is not there any more.".to_string()),
+        SkipReason::PathMissing => Some(missing(repo)),
         SkipReason::ConfigError(e) => Some(format!("Its dev-prune config cannot be read: {e}")),
         SkipReason::UntrustedOwner => Some(
             "Git refuses to read it because another account owns the folder. \
@@ -207,6 +207,26 @@ pub fn why_not_a_candidate(repo: &RepoStatusEntry) -> Option<String> {
                 .to_string(),
         ),
     }
+}
+
+/// What happens next to an entry whose folder is gone, so that "Path missing" does not
+/// read as something that stays forever. A drive that is not connected also reads as
+/// missing here, and those entries do stay, so the sentence has to say both.
+fn missing(repo: &RepoStatusEntry) -> String {
+    let worktree = if repo.entry.main_git_dir.is_some() {
+        format!(
+            "It was a Git worktree, so it leaves {} day after Git stops listing it. ",
+            constants::REMOVED_WORKTREE_GRACE_DAYS
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "The folder is not there any more. {worktree}On a connected drive it leaves this \
+         list after {} days, or now with `devp unlink --missing`. An entry on a drive that \
+         is not connected is kept.",
+        constants::MISSING_ENTRY_GRACE_DAYS
+    )
 }
 
 /// Which of the three ways of ignoring a repository is in force, in the order the scan
