@@ -2641,7 +2641,8 @@ pub fn run_clear(
     // Before either output path, so both credit it. Everything above this line has
     // already returned — a dry run never reaches here, and neither does a
     // declined confirmation.
-    record_cache_clear(outcomes.iter().map(ClearOutcome::freed).sum());
+    let freed: u64 = outcomes.iter().map(ClearOutcome::freed).sum();
+    record_cache_clear(freed);
 
     if json_output {
         json::emit(&json::caches_clear_document(&outcomes, &kept))?;
@@ -2658,6 +2659,16 @@ pub fn run_clear(
             output::plural(failed, "cache", "caches")
         );
     }
+    crate::commands::star::suggest_after_freeing(
+        freed,
+        crate::config::Registry::load().is_ok_and(|r| r.settings.recommendations),
+        crate::commands::trust::Invocation {
+            json: json_output,
+            yes,
+            dry_run,
+            ..Default::default()
+        },
+    );
     Ok(())
 }
 

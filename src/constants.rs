@@ -1152,3 +1152,11 @@ pub const FIX_OWNERSHIP_COMMAND: &str = "devp trust --fix-ownership";
 
 /// The same without the question, for a caller that has already put it to the user.
 pub const FIX_OWNERSHIP_YES_COMMAND: &str = "devp trust --fix-ownership --yes";
+
+/// Marker file in the config directory recording that the star line has had its one turn
+/// on this machine.
+pub const STAR_MARKER: &str = "star-suggested";
+
+/// The one time dev-prune asks for anything, printed in front of [`REPO_URL`].
+pub const STAR_SUGGESTION: &str =
+    "If dev-prune was useful, a star on GitHub helps other people find it:";

@@ -295,7 +295,7 @@ pub(crate) struct Invocation {
 /// Whether the question may be put to somebody. `--yes` is on the list on purpose: it
 /// answers the question its own command asks, and writing the global Git config is not
 /// that question.
-fn may_ask(invocation: Invocation, terminal: bool, unattended: bool) -> bool {
+pub(crate) fn may_ask(invocation: Invocation, terminal: bool, unattended: bool) -> bool {
     let Invocation {
         json,
         daemon,

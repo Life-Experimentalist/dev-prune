@@ -1300,6 +1300,12 @@ fn run_registry(args: &RunArgs<'_>, filter: &AdapterFilter) -> Result<()> {
         anyhow::bail!("{error_count} repositories could not be pruned.");
     }
 
+    crate::commands::star::suggest_after_freeing(
+        total_freed,
+        registry.settings.recommendations,
+        invocation(args),
+    );
+
     Ok(())
 }
 
@@ -1352,13 +1358,16 @@ const GROUPED_PATHS_SHOWN: usize = 8;
 /// that keeps it away from unattended and `--yes` passes lives with the writer, in `trust`.
 fn offer_ownership(args: &RunArgs<'_>, registry: &Registry, results: &[PruneResult]) {
     use crate::commands::trust;
-    let invocation = trust::Invocation {
+    trust::offer_ownership_fix(registry, &trust::refused_in(results), invocation(args));
+}
+
+fn invocation(args: &RunArgs<'_>) -> crate::commands::trust::Invocation {
+    crate::commands::trust::Invocation {
         json: args.json,
         daemon: args.daemon,
         yes: args.yes,
         dry_run: args.dry_run,
-    };
-    trust::offer_ownership_fix(registry, &trust::refused_in(results), invocation);
+    }
 }
 
 /// Report the repositories the analysis pass could not get past, with the fix for each.
