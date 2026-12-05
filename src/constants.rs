@@ -205,6 +205,10 @@ pub const RECOMMENDED_CACHE_MAX_GB: u64 = 10;
 /// what it does without a legend.
 pub const CACHE_CAP_DEFAULT_KEY: &str = "default";
 
+/// A size in gigabytes typed without a unit that is probably meant as megabytes, from
+/// this value up. Writing `G` after it settles the question.
+pub const CACHE_SIZE_LOOKS_LIKE_MB: u64 = 500;
+
 /// What the first run suggests for `cache_max_gb`.
 ///
 /// [`RECOMMENDED_CACHE_MAX_GB`] written out, because the suggestion table holds

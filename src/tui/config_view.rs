@@ -17,7 +17,7 @@ use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::prelude::*;
 use ratatui::widgets::*;
 
-use crate::commands::config::accept_recommendation;
+use crate::commands::config::{accept_recommendation, megabyte_doubt, parse_gb};
 use crate::tui::Tui;
 
 /// The control a setting is edited with.
@@ -833,10 +833,50 @@ fn open_picker(state: &mut State<'_>) {
     state.screen = Screen::Adapters;
 }
 
+/// Whether a key can be part of a size: a digit, or a letter of `G`, `GB`, `GiB` or the
+/// `MB` that has to be typeable in order to be refused by name.
+fn is_size_char(c: char) -> bool {
+    c.is_ascii_digit() || "gibm".contains(c.to_ascii_lowercase())
+}
+
+/// A stored size drawn with its unit. Display only: `config get` and the config file keep
+/// the bare number that scripts already parse.
+fn with_unit(key: &str, value: &str) -> String {
+    let gb = |size: &str| {
+        if size.trim().parse::<u64>().is_ok() {
+            format!("{}GB", size.trim())
+        } else {
+            size.to_string()
+        }
+    };
+    match key {
+        "cache_limit_gib" => gb(value),
+        "cache_max_gb" => value
+            .split(',')
+            .map(|entry| match entry.split_once('=') {
+                Some((name, size)) => format!("{name}={}", gb(size)),
+                None => entry.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join(","),
+        _ => value.to_string(),
+    }
+}
+
+/// The inline field as drawn, with `GB` standing beside a size until a unit is typed.
+fn editing_field(is_size: bool, buf: &str) -> String {
+    if is_size && buf.chars().all(|c| c.is_ascii_digit()) {
+        format!("{buf}_ GB")
+    } else {
+        format!("{buf}_")
+    }
+}
+
 fn number_edit_key(state: &mut State<'_>, code: KeyCode) -> Option<Outcome> {
     let index = selected_row(state);
+    let is_size = state.session.rows[index].key == "cache_limit_gib";
     match code {
-        KeyCode::Char(c) if c.is_ascii_digit() => {
+        KeyCode::Char(c) if c.is_ascii_digit() || (is_size && is_size_char(c)) => {
             if let Some(buf) = state.editing.as_mut() {
                 buf.push(c);
             }
@@ -849,9 +889,18 @@ fn number_edit_key(state: &mut State<'_>, code: KeyCode) -> Option<Outcome> {
         KeyCode::Enter => {
             let typed = state.editing.clone().unwrap_or_default();
             let key = state.session.rows[index].key;
+            if let Some(doubt) = megabyte_doubt(key, typed.trim()) {
+                state.error = Some(doubt);
+                return None;
+            }
             match (state.session.validate)(key, typed.trim()) {
                 Ok(()) => {
-                    state.session.rows[index].value = typed.trim().to_string();
+                    // Stored the way the getter prints it, so `20G` over `20` is not
+                    // reported as a change.
+                    state.session.rows[index].value = match parse_gb(&typed) {
+                        Some(gb) if is_size => gb.to_string(),
+                        _ => typed.trim().to_string(),
+                    };
                     state.editing = None;
                     state.error = None;
                 }
@@ -980,8 +1029,9 @@ fn capped_targets(state: &State<'_>, line: usize) -> Vec<usize> {
 /// way back to "no window of its own" or "no cap" once a number is set.
 fn picker_number_key(state: &mut State<'_>, code: KeyCode) -> Option<Outcome> {
     let current = state.picker_list.selected().unwrap_or(0);
+    let is_size = state.picker_field == PickerField::Cap;
     match code {
-        KeyCode::Char(c) if c.is_ascii_digit() => {
+        KeyCode::Char(c) if c.is_ascii_digit() || (is_size && is_size_char(c)) => {
             if let Some(buf) = state.picker_editing.as_mut() {
                 buf.push(c);
             }
@@ -1014,13 +1064,20 @@ fn picker_number_key(state: &mut State<'_>, code: KeyCode) -> Option<Outcome> {
                     return None;
                 };
                 let probe = format!("{}={typed}", state.session.adapters[first]);
+                if let Some(doubt) = megabyte_doubt(key, &probe) {
+                    state.error = Some(doubt);
+                    return None;
+                }
                 // Through the real setter, so the checklist cannot store a number
                 // `devp config set` would refuse.
                 if let Err(why) = (state.session.validate)(key, &probe) {
                     state.error = Some(why);
                     return None;
                 }
-                typed.parse::<u64>().ok()
+                match state.picker_field {
+                    PickerField::Days => typed.parse::<u64>().ok(),
+                    PickerField::Cap => parse_gb(&typed),
+                }
             };
             for i in targets {
                 match state.picker_field {
@@ -1564,7 +1621,10 @@ fn render_settings(frame: &mut Frame, state: &mut State<'_>) {
             };
 
             let shown = if state.editing.is_some() && selected == Some(at) {
-                format!("{}_", state.editing.clone().unwrap_or_default())
+                editing_field(
+                    row.key == "cache_limit_gib",
+                    state.editing.as_deref().unwrap_or_default(),
+                )
             } else if let Control::Choice(options) = row.control {
                 // The stored value *and* what it means. `en` alone would make this row
                 // unreadable to the one person it exists for.
@@ -1576,7 +1636,7 @@ fn render_settings(frame: &mut Frame, state: &mut State<'_>) {
                         |(value, label)| format!("{value} {label}"),
                     )
             } else {
-                row.value.clone()
+                with_unit(row.key, &row.value)
             };
 
             let mut spans = vec![
@@ -1616,7 +1676,10 @@ fn render_settings(frame: &mut Frame, state: &mut State<'_>) {
                 None => {}
             }
             if row.changed() {
-                spans.push(Span::styled(format!("was {}", row.original), dim()));
+                spans.push(Span::styled(
+                    format!("was {}", with_unit(row.key, &row.original)),
+                    dim(),
+                ));
             }
             ListItem::new(Line::from(spans))
         })
@@ -1697,14 +1760,14 @@ fn render_settings(frame: &mut Frame, state: &mut State<'_>) {
     let mut facts = vec![
         Span::styled("  Default  ", dim()),
         Span::styled(
-            crate::output::pad_display(&row.default, 12),
+            crate::output::pad_display(&with_unit(row.key, &row.default), 13),
             Style::default(),
         ),
     ];
     if let Some(rec) = row.recommended {
         facts.push(Span::styled("Recommended  ", dim()));
         facts.push(Span::styled(
-            crate::output::pad_display(rec, 12),
+            crate::output::pad_display(&with_unit(row.key, rec), 13),
             Style::default().fg(Color::Green),
         ));
         facts.push(Span::styled(
@@ -1737,7 +1800,12 @@ fn render_settings(frame: &mut Frame, state: &mut State<'_>) {
     );
 
     let keys: &[(&str, &str)] = if state.editing.is_some() {
-        &[("digits", "type"), ("Enter", "accept"), ("Esc", "abandon")]
+        let typed = if row.key == "cache_limit_gib" {
+            ("digits", "GB")
+        } else {
+            ("digits", "type")
+        };
+        &[typed, ("Enter", "accept"), ("Esc", "abandon")]
     } else {
         &[
             ("↑↓", "move"),
@@ -1812,11 +1880,11 @@ fn render_adapters(frame: &mut Frame, state: &mut State<'_>) {
                     .collect();
                 let shared_cap = capped.first().and_then(|&i| state.picker_caps[i]);
                 let cap = if editing_here && state.picker_field == PickerField::Cap {
-                    format!("{}_", state.picker_editing.clone().unwrap_or_default())
+                    editing_field(true, state.picker_editing.as_deref().unwrap_or_default())
                 } else if capped.is_empty() {
                     String::new()
                 } else if capped.iter().all(|&i| state.picker_caps[i] == shared_cap) {
-                    shared_cap.map(|g| format!("{g}G")).unwrap_or_default()
+                    shared_cap.map(|g| format!("{g}GB")).unwrap_or_default()
                 } else {
                     "mixed".to_string()
                 };
@@ -1849,12 +1917,12 @@ fn render_adapters(frame: &mut Frame, state: &mut State<'_>) {
                 // about, and an empty cell is the only honest way to draw a column that
                 // does not apply to this row.
                 let cap = if editing_here && state.picker_field == PickerField::Cap {
-                    format!("{}_", state.picker_editing.clone().unwrap_or_default())
+                    editing_field(true, state.picker_editing.as_deref().unwrap_or_default())
                 } else if !state.session.capped_adapters.contains(&name) {
                     String::new()
                 } else {
                     state.picker_caps[*i]
-                        .map(|g| format!("{g}G"))
+                        .map(|g| format!("{g}GB"))
                         .unwrap_or_else(|| "no cap".to_string())
                 };
                 let mut spans = vec![
@@ -1916,7 +1984,7 @@ fn render_adapters(frame: &mut Frame, state: &mut State<'_>) {
         "  Space toggles one adapter, or a whole language from its heading. d sets how \
          many days that adapter — or that language — must be idle first; an empty value \
          puts it back on the global window. c caps that ecosystem's download cache in \
-         GiB — reported by `devp caches`, and emptied only when you run \
+         GB — reported by `devp caches`, and emptied only when you run \
          `devp caches clear --over-cap`, never on a schedule.",
         dim(),
     ))];
@@ -1941,7 +2009,7 @@ fn render_adapters(frame: &mut Frame, state: &mut State<'_>) {
             ("Esc", "abandon"),
         ],
         (true, PickerField::Cap) => &[
-            ("digits", "GiB"),
+            ("digits", "GB"),
             ("Enter", "accept"),
             ("empty", "no cap"),
             ("Esc", "abandon"),
@@ -1989,10 +2057,10 @@ fn render_summary(frame: &mut Frame, state: &State<'_>) {
                     format!("  {}", crate::output::pad_display(row.key, 28)),
                     Style::default(),
                 ),
-                Span::styled(row.original.clone(), dim()),
+                Span::styled(with_unit(row.key, &row.original), dim()),
                 Span::styled(" → ", dim()),
                 Span::styled(
-                    row.value.clone(),
+                    with_unit(row.key, &row.value),
                     Style::default()
                         .fg(Color::Yellow)
                         .add_modifier(Modifier::BOLD),
@@ -2080,10 +2148,12 @@ mod tests {
                 } else {
                     v
                 };
-                number
-                    .parse::<u64>()
-                    .map(|_| ())
-                    .map_err(|_| "not a number".to_string())
+                let parsed = if key == "cache_max_gb" || key == "cache_limit_gib" {
+                    parse_gb(number)
+                } else {
+                    number.parse::<u64>().ok()
+                };
+                parsed.map(|_| ()).ok_or_else(|| "not a number".to_string())
             },
             title: "test",
             uninvited: None,
@@ -2699,6 +2769,55 @@ mod tests {
         // nothing there for a cap to be about.
         assert!(picker.contains("no cap") || picker.contains("10G"));
         assert!(picker.contains("cache cap"), "the column is labelled");
+    }
+
+    fn type_keys(st: &mut State<'_>, typed: &str) {
+        for c in typed.chars() {
+            handle_key(st, KeyCode::Char(c));
+        }
+    }
+
+    #[test]
+    fn a_cap_typed_with_its_unit_is_stored_as_the_bare_number() {
+        let adapters: &[&'static str] = &["npm"];
+        let mut st = state(session(
+            vec![
+                row("disabled_adapters", Control::Adapters, "(none)"),
+                row("cache_max_gb", Control::CacheCaps, "(none)"),
+            ],
+            adapters,
+        ));
+        st.session.groups = &[("JavaScript", &["npm"])];
+        handle_key(&mut st, KeyCode::Char(' ')); // open the checklist
+        handle_key(&mut st, KeyCode::Down); // heading -> npm
+        handle_key(&mut st, KeyCode::Char('c'));
+        assert!(screenshot(&mut st, Screen::Adapters).contains("_ GB"));
+        type_keys(&mut st, "5GB");
+        handle_key(&mut st, KeyCode::Enter); // accept the cap
+        assert!(screenshot(&mut st, Screen::Adapters).contains("5GB"));
+        handle_key(&mut st, KeyCode::Enter); // accept the checklist
+        assert_eq!(st.session.rows[1].value, "npm=5");
+        assert!(screenshot(&mut st, Screen::Settings).contains("npm=5GB"));
+    }
+
+    #[test]
+    fn a_size_that_reads_like_megabytes_is_asked_about_until_the_unit_is_written() {
+        let mut st = state(session(
+            vec![row("cache_limit_gib", Control::Number, "20")],
+            &[],
+        ));
+        assert!(screenshot(&mut st, Screen::Settings).contains("20GB"));
+        handle_key(&mut st, KeyCode::Char(' '));
+        handle_key(&mut st, KeyCode::Backspace);
+        handle_key(&mut st, KeyCode::Backspace);
+        type_keys(&mut st, "500");
+        handle_key(&mut st, KeyCode::Enter);
+        assert_eq!(st.session.rows[0].value, "20", "not believed yet");
+        assert!(st.error.as_deref().is_some_and(|e| e.contains("megabytes")));
+        type_keys(&mut st, "G");
+        handle_key(&mut st, KeyCode::Enter);
+        assert_eq!(st.session.rows[0].value, "500");
+        assert!(st.error.is_none());
     }
 
     #[test]

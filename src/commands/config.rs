@@ -1086,7 +1086,7 @@ const SETTINGS: &[Setting] = &[
         plain: "How big one cache may get before dev-prune calls it over your limit. At least 1.",
         get: |s| s.cache_limit_gib.to_string(),
         set: |s, v| {
-            let gib: u64 = v.trim().parse().map_err(|_| {
+            let gib = parse_gb(v).ok_or_else(|| {
                 anyhow::anyhow!(
                     "cache_limit_gib must be a whole number of GiB, not `{}`.",
                     v.trim()
@@ -1103,6 +1103,44 @@ const SETTINGS: &[Setting] = &[
         },
     },
 ];
+
+/// A size typed for a cap, in whole gibibytes: `5`, `5G`, `5GB` or `5GiB`.
+///
+/// `None` for anything else, a size in megabytes included: there is no cap below one
+/// gigabyte to round it to.
+pub(crate) fn parse_gb(typed: &str) -> Option<u64> {
+    let lower = typed.trim().to_ascii_lowercase();
+    let number = ["gib", "gb", "g"]
+        .iter()
+        .find_map(|unit| lower.strip_suffix(unit))
+        .unwrap_or(&lower);
+    number.trim_end().parse().ok()
+}
+
+/// Why a size should be asked about again before it is believed, when it should.
+///
+/// A bare `500` in a size field is far more often somebody thinking in megabytes than
+/// somebody allowing one cache half a terabyte. Writing the unit settles it, so this
+/// never refuses a size outright. The setters deliberately do not call it: `npm=500`
+/// has always been accepted by `config set` and stored configs may hold it.
+pub(crate) fn megabyte_doubt(key: &str, typed: &str) -> Option<String> {
+    let sizes: Vec<&str> = match key {
+        "cache_limit_gib" => vec![typed],
+        "cache_max_gb" => typed
+            .split(',')
+            .filter_map(|entry| entry.split_once('=').map(|(_, size)| size))
+            .collect(),
+        _ => return None,
+    };
+    let suspect = sizes
+        .iter()
+        .filter_map(|size| size.trim().parse::<u64>().ok())
+        .find(|gb| *gb >= crate::constants::CACHE_SIZE_LOOKS_LIKE_MB)?;
+    Some(format!(
+        "{suspect} reads like megabytes, and sizes here are in GB. Write {suspect}G if you \
+         mean {suspect} GB."
+    ))
+}
 
 /// The spelling `config get cache_max_gb` prints and `config set` reads back.
 fn format_cache_caps(caps: &std::collections::BTreeMap<String, u64>) -> String {
@@ -1187,9 +1225,10 @@ fn parse_cache_caps(value: &str) -> Result<std::collections::BTreeMap<String, u6
                 crate::constants::CACHE_CAP_DEFAULT_KEY
             );
         }
-        let parsed: u64 = value.trim().parse().map_err(|_| {
+        let parsed = parse_gb(value).ok_or_else(|| {
             anyhow::anyhow!(
-                "`{name}` needs a whole number of gibibytes, not `{}`.",
+                "`{name}` needs a whole number of gibibytes, written as `5`, `5G` or `5GB`, \
+                 not `{}`.",
                 value.trim()
             )
         })?;
@@ -1412,7 +1451,20 @@ pub fn run_set(key: &str, value: &str) -> Result<()> {
 
     // The stored value, not the typed one: `devp config set auto_daemon yes` stores
     // `true`, and echoing "auto_daemon = yes" would describe a file that does not exist.
-    output::print_success(&format!("{key} = {}", (setting.get)(&registry.settings)));
+    let unit = if matches!(key, "cache_max_gb" | "cache_limit_gib") {
+        " (sizes in GB)"
+    } else {
+        ""
+    };
+    output::print_success(&format!(
+        "{key} = {}{unit}",
+        (setting.get)(&registry.settings)
+    ));
+    // Stored as asked, so a script that sets a large ceiling keeps working, but not
+    // silently: half a terabyte for one cache is worth a second look.
+    if let Some(doubt) = megabyte_doubt(key, value) {
+        output::print_warning(&format!("{doubt} It was stored as GB."));
+    }
 
     // The one value that carries a caveat. A catalogue nobody has proofread is still
     // worth shipping — it is how the first speaker of that language finds the mistakes
@@ -2181,7 +2233,12 @@ fn run_wizard_prompts(opened: Opened) -> Result<WizardEnd> {
         }
         let current = (setting.get)(&registry.settings);
         loop {
-            print!("  {} [{current}]: ", setting.key);
+            let unit = if matches!(setting.key, "cache_max_gb" | "cache_limit_gib") {
+                " (in GB)"
+            } else {
+                ""
+            };
+            print!("  {}{unit} [{current}]: ", setting.key);
             io::stdout().flush()?;
             let mut line = String::new();
             // EOF mid-way — a closed pipe or Ctrl-D — keeps what has been answered so far
@@ -2194,6 +2251,10 @@ fn run_wizard_prompts(opened: Opened) -> Result<WizardEnd> {
             let typed = line.trim();
             if typed.is_empty() {
                 break;
+            }
+            if let Some(doubt) = megabyte_doubt(setting.key, typed) {
+                output::print_error(&doubt);
+                continue;
             }
             match (setting.set)(&mut registry.settings, typed) {
                 Ok(()) => {
@@ -2880,6 +2941,33 @@ mod tests {
         );
         set(&mut settings, "1").unwrap();
         assert_eq!(settings.cache_limit_gib, 1);
+    }
+
+    #[test]
+    fn a_size_is_read_with_or_without_its_unit() {
+        for typed in ["5", "5G", "5g", "5GB", " 5 gb ", "5GiB"] {
+            assert_eq!(parse_gb(typed), Some(5), "{typed}");
+        }
+        for typed in ["500MB", "2.5G", "G", "", "-1", "lots"] {
+            assert_eq!(parse_gb(typed), None, "{typed}");
+        }
+        let mut settings = Settings::default();
+        let caps = find_setting("cache_max_gb").unwrap();
+        (caps.set)(&mut settings, "npm=5G,go=10GB").unwrap();
+        assert_eq!((caps.get)(&settings), "go=10,npm=5");
+        let limit = find_setting("cache_limit_gib").unwrap();
+        (limit.set)(&mut settings, "30GB").unwrap();
+        assert_eq!((limit.get)(&settings), "30");
+    }
+
+    #[test]
+    fn only_a_large_size_without_a_unit_is_doubted() {
+        assert!(megabyte_doubt("cache_limit_gib", "500").is_some());
+        assert!(megabyte_doubt("cache_max_gb", "default=10,go=2000").is_some());
+        assert!(megabyte_doubt("cache_limit_gib", "499").is_none());
+        assert!(megabyte_doubt("cache_limit_gib", "500G").is_none());
+        assert!(megabyte_doubt("cache_max_gb", "go=500GB").is_none());
+        assert!(megabyte_doubt("idle_days", "500").is_none());
     }
 
     #[test]
