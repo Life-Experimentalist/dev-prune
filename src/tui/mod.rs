@@ -20,6 +20,7 @@ use ratatui::backend::CrosstermBackend;
 
 pub mod config_view;
 pub mod selection_view;
+mod status_columns;
 pub mod status_view;
 
 /// Whether a full-screen view can be opened, and should be.
