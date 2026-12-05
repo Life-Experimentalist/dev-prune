@@ -953,6 +953,7 @@ fn run_registry(args: &RunArgs<'_>, filter: &AdapterFilter) -> Result<()> {
         report_missing(&missing);
         report_orphaned(&orphaned);
         report_cache_trim(trim.as_ref());
+        offer_ownership(args, &registry, &blocked);
         crate::commands::update::maybe_auto_update(&registry);
         return fail_if_blocked(&blocked);
     }
@@ -1266,6 +1267,7 @@ fn run_registry(args: &RunArgs<'_>, filter: &AdapterFilter) -> Result<()> {
         ],
     ));
     report_cache_trim(trim.as_ref());
+    offer_ownership(args, &registry, &all_results);
 
     // After the pass, never before it: an upgrade mid-run would swap the binary out
     // from under the work the user actually asked for. Running it before the error bail
@@ -1346,6 +1348,19 @@ impl ActivityFailure {
 /// the list becoming the thing that has to be scrolled past.
 const GROUPED_PATHS_SHOWN: usize = 8;
 
+/// The one y/N for repositories this pass could not date because of their owner. The gate
+/// that keeps it away from unattended and `--yes` passes lives with the writer, in `trust`.
+fn offer_ownership(args: &RunArgs<'_>, registry: &Registry, results: &[PruneResult]) {
+    use crate::commands::trust;
+    let invocation = trust::Invocation {
+        json: args.json,
+        daemon: args.daemon,
+        yes: args.yes,
+        dry_run: args.dry_run,
+    };
+    trust::offer_ownership_fix(registry, &trust::refused_in(results), invocation);
+}
+
 /// Report the repositories the analysis pass could not get past, with the fix for each.
 ///
 /// Silent for an empty list, so callers do not have to guard it.
@@ -1371,18 +1386,9 @@ fn report_blocked(blocked: &[PruneResult]) {
     let untrusted = grouped(ActivityFailure::UntrustedOwner);
     if !untrusted.is_empty() {
         let n = untrusted.len();
-        output::print_error(&format!(
-            "{n} {} owned by a different account — Git will not read {}.",
-            output::plural(n, "repository is", "repositories are"),
-            output::plural(n, "it", "them")
-        ));
+        output::print_error(&format!("{}.", crate::commands::trust::refusal_headline(n)));
         list_paths(&untrusted);
-        output::print_wrapped(
-            "    ",
-            "Nothing is wrong with the repositories themselves. The owner recorded on \
-             disk is usually one a Windows reinstall, a restored backup or a drive moved \
-             between machines left behind.",
-        );
+        output::print_wrapped("    ", "Nothing is wrong with the repositories themselves.");
         output::print_wrapped(
             "    ",
             "dev-prune dates a repository by its last commit, so one Git will not open \

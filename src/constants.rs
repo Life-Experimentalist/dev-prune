@@ -1128,3 +1128,27 @@ pub const TRUST_LEGEND: &str = "✓ working or safe   * you changed this: dev-pr
 /// that is already installed, so the new number does nothing until it is installed again.
 pub const SCHEDULE_CADENCE_HINT: &str =
     "An installed schedule keeps its old interval until you run `devp daemon install`.";
+
+/// Whose account a repository Git refuses on ownership belongs to, as a person would say
+/// it. "Usually" because only the mismatch is known, not whose the other account was.
+#[cfg(windows)]
+pub const GIT_OTHER_ACCOUNT: &str =
+    "another Windows account, usually your old one from before a reset or a new laptop";
+#[cfg(not(windows))]
+pub const GIT_OTHER_ACCOUNT: &str =
+    "another user account, usually one from before a reinstall or a new machine";
+
+/// What saying yes to the ownership question does, shown under the list it applies to.
+pub const GIT_OWNERSHIP_EFFECT: &str = "Saying yes adds only the folders listed above to git's \
+     global `safe.directory` list. It affects every tool on this machine that uses Git, not only \
+     dev-prune. Nothing inside the folders changes.";
+
+/// How to take one of those entries back.
+pub const GIT_OWNERSHIP_UNDO: &str =
+    "Undo one with:  git config --global --unset-all safe.directory <path>";
+
+/// The command that shows the refused repositories and asks about them.
+pub const FIX_OWNERSHIP_COMMAND: &str = "devp trust --fix-ownership";
+
+/// The same without the question, for a caller that has already put it to the user.
+pub const FIX_OWNERSHIP_YES_COMMAND: &str = "devp trust --fix-ownership --yes";

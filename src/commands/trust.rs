@@ -27,6 +27,7 @@ use crate::commands::hook::{self, HookState};
 use crate::config::Registry;
 use crate::constants;
 use crate::daemon;
+use crate::engine::{PruneResult, PruneStatus};
 use crate::json;
 use crate::output;
 
@@ -221,34 +222,44 @@ pub fn fix_ownership(assume_yes: bool) -> Result<()> {
         return Ok(());
     }
 
-    let n = affected.len();
-    output::print_header(&format!(
-        "{n} {} Git will not read",
-        output::plural(n, "repository", "repositories")
-    ));
-    for path in &affected {
+    show_refused(&affected);
+    if confirm_fix(assume_yes) {
+        allow(&affected);
+    }
+    Ok(())
+}
+
+/// "Git won't open 12 repositories because they belong to ...".
+pub(crate) fn refusal_headline(n: usize) -> String {
+    format!(
+        "Git won't open {n} {} because {} to {}",
+        output::plural(n, "repository", "repositories"),
+        output::plural(n, "it belongs", "they belong"),
+        constants::GIT_OTHER_ACCOUNT
+    )
+}
+
+/// The whole list, then what a yes would do. Every path, never a shortened list: this is
+/// what is being agreed to.
+fn show_refused(affected: &[std::path::PathBuf]) {
+    output::print_header(&refusal_headline(affected.len()));
+    for path in affected {
         println!("    {}", output::styled_path(path));
     }
     println!();
-    output::print_info(&format!(
-        "This adds {} to git's global `safe.directory` list, which tells Git to open {} despite \
-         the owner recorded on disk. It affects every tool on this machine that uses Git, not only \
-         dev-prune.",
-        output::plural(n, "this path", "these paths"),
-        output::plural(n, "it", "them")
-    ));
-    output::print_info("Undo one with:  git config --global --unset-all safe.directory <path>");
+    output::print_info(constants::GIT_OWNERSHIP_EFFECT);
+    output::print_info(constants::GIT_OWNERSHIP_UNDO);
+}
 
-    if !confirm_fix(assume_yes) {
-        return Ok(());
-    }
-
+/// Write the entries and say how it went. Returns how many could not be written.
+fn allow(affected: &[std::path::PathBuf]) -> usize {
     // Read the existing list once rather than per repository: `--add` does not
     // deduplicate, and a machine where this was run twice would accumulate a second copy
     // of every entry in the user's global config forever.
     let existing = configured_safe_directories();
     let mut added = 0usize;
-    for path in &affected {
+    let mut failed = 0usize;
+    for path in affected {
         let value = git_path_value(path);
         if existing.iter().any(|e| e == &value) {
             continue;
@@ -258,7 +269,10 @@ pub fn fix_ownership(assume_yes: bool) -> Result<()> {
             .status();
         match status {
             Ok(s) if s.success() => added += 1,
-            _ => output::print_warning(&format!("Could not add `{value}` — skipped.")),
+            _ => {
+                failed += 1;
+                output::print_warning(&format!("Could not add `{value}`, skipped."));
+            }
         }
     }
 
@@ -266,7 +280,126 @@ pub fn fix_ownership(assume_yes: bool) -> Result<()> {
         "Added {added} {}. Run `devp run --dry-run` to see what is now examinable.",
         output::plural(added, "entry", "entries")
     ));
-    Ok(())
+    failed
+}
+
+/// How the command that noticed a refusal was started.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Invocation {
+    pub json: bool,
+    pub daemon: bool,
+    pub yes: bool,
+    pub dry_run: bool,
+}
+
+/// Whether the question may be put to somebody. `--yes` is on the list on purpose: it
+/// answers the question its own command asks, and writing the global Git config is not
+/// that question.
+fn may_ask(invocation: Invocation, terminal: bool, unattended: bool) -> bool {
+    let Invocation {
+        json,
+        daemon,
+        yes,
+        dry_run,
+    } = invocation;
+    terminal && !unattended && !(json || daemon || yes || dry_run)
+}
+
+/// What came of offering to fix refused repositories in place.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Offer {
+    /// Nobody was asked, so nothing was written.
+    NotAsked,
+    Declined,
+    Written {
+        failed: usize,
+    },
+}
+
+/// Ask, where the refusal was noticed, whether Git may open these repositories. One answer
+/// covers the whole list, the default is no, and nothing is written without a typed yes.
+pub(crate) fn offer_ownership_fix(
+    registry: &Registry,
+    refused: &[std::path::PathBuf],
+    invocation: Invocation,
+) -> Offer {
+    use std::io::IsTerminal;
+    let affected = offerable(registry, refused);
+    let terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let unattended = crate::setup::unattended_environment().is_some();
+    if affected.is_empty() || !may_ask(invocation, terminal, unattended) {
+        return Offer::NotAsked;
+    }
+    println!();
+    show_refused(&affected);
+    if !confirm_fix(false) {
+        output::print_info(&format!(
+            "Left as they were. `{}` asks again.",
+            constants::FIX_OWNERSHIP_COMMAND
+        ));
+        return Offer::Declined;
+    }
+    Offer::Written {
+        failed: allow(&affected),
+    }
+}
+
+/// The offer `devp setup` makes: a new machine is when this happens, and setup is what
+/// people run there.
+pub(crate) fn offer_during_setup(registry: &Registry) {
+    let refused = repositories_git_refuses(registry);
+    if refused.is_empty() {
+        return;
+    }
+    if offer_ownership_fix(registry, &refused, Invocation::default()) == Offer::NotAsked {
+        println!();
+        output::print_warning(&refusal_headline(refused.len()));
+        output::print_info(&format!(
+            "To see the list and fix it:  {}",
+            constants::FIX_OWNERSHIP_COMMAND
+        ));
+    }
+}
+
+/// The repositories a pass could not date because Git refused their owner.
+pub(crate) fn refused_in(results: &[PruneResult]) -> Vec<std::path::PathBuf> {
+    let mut refused: Vec<std::path::PathBuf> = results
+        .iter()
+        .filter(|r| match &r.status {
+            PruneStatus::ActivityCheckError(e) => {
+                e.to_lowercase().contains(constants::GIT_DUBIOUS_OWNERSHIP)
+            }
+            _ => false,
+        })
+        .map(|r| r.repo_path.clone())
+        .collect();
+    refused.sort();
+    refused.dedup();
+    refused
+}
+
+/// The subset that may be written into `safe.directory`: registered here, present, on a
+/// volume that is the one it was registered on, and a single folder. Git reads `*` and a
+/// trailing `/*` as "trust everything below", which is never what was agreed to.
+fn offerable(registry: &Registry, refused: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
+    let inactive = registry.inactive_repos();
+    let mut affected: Vec<std::path::PathBuf> = refused
+        .iter()
+        .filter(|path| {
+            registry.repositories.contains_key(*path)
+                && !inactive.contains(path)
+                && path.exists()
+                && !is_wildcard(&git_path_value(path))
+        })
+        .cloned()
+        .collect();
+    affected.sort();
+    affected.dedup();
+    affected
+}
+
+fn is_wildcard(value: &str) -> bool {
+    value == "*" || value.ends_with("/*")
 }
 
 /// Every registered repository whose path exists but which Git refuses on ownership.
@@ -274,7 +407,7 @@ pub fn fix_ownership(assume_yes: bool) -> Result<()> {
 /// Asks Git directly rather than reusing a prune pass: the question is one `rev-parse`
 /// per repository, and a prune pass would also stat every dependency directory on the
 /// machine to answer it.
-fn repositories_git_refuses(registry: &Registry) -> Vec<std::path::PathBuf> {
+pub(crate) fn repositories_git_refuses(registry: &Registry) -> Vec<std::path::PathBuf> {
     // The result is written into the user's global `safe.directory`, which makes Git trust
     // the path. An inactive entry's path may belong to another volume, so it is never
     // offered.
@@ -282,7 +415,9 @@ fn repositories_git_refuses(registry: &Registry) -> Vec<std::path::PathBuf> {
     let mut affected: Vec<std::path::PathBuf> = registry
         .repositories
         .keys()
-        .filter(|path| !inactive.contains(path) && path.exists())
+        .filter(|path| {
+            !inactive.contains(path) && path.exists() && !is_wildcard(&git_path_value(path))
+        })
         .filter(|path| {
             // A stalled `git` is an answer of "not known to be refused", which only means
             // no entry is offered for it; nothing is written on a guess.
@@ -350,7 +485,7 @@ fn confirm_fix(yes: bool) -> bool {
         output::print_info("Not running in a terminal — pass `--yes` to write these.");
         return false;
     }
-    eprint!("Add them to git's safe.directory list? [y/N]: ");
+    eprint!("Let Git open them? [y/N]: ");
     if std::io::stderr().flush().is_err() {
         return false;
     }
@@ -1225,6 +1360,59 @@ mod tests {
         };
         assert!(network(3).ends_with("every 3 days"));
         assert!(network(1).ends_with("every day"));
+    }
+
+    #[test]
+    fn only_a_person_at_a_terminal_is_asked_about_ownership() {
+        let by_hand = Invocation::default();
+        assert!(may_ask(by_hand, true, false));
+        assert!(!may_ask(by_hand, false, false), "piped");
+        assert!(!may_ask(by_hand, true, true), "CI or a container");
+        for automated in [
+            Invocation {
+                json: true,
+                ..by_hand
+            },
+            Invocation {
+                daemon: true,
+                ..by_hand
+            },
+            Invocation {
+                yes: true,
+                ..by_hand
+            },
+            Invocation {
+                dry_run: true,
+                ..by_hand
+            },
+        ] {
+            assert!(!may_ask(automated, true, false), "{automated:?}");
+        }
+    }
+
+    #[test]
+    fn only_registered_folders_that_exist_are_ever_offered() {
+        let tmp = tempfile::tempdir().unwrap();
+        let registered = tmp.path().join("registered");
+        let gone = tmp.path().join("gone");
+        let stranger = tmp.path().join("stranger");
+        std::fs::create_dir_all(&registered).unwrap();
+        std::fs::create_dir_all(&stranger).unwrap();
+        let mut registry = Registry::default();
+        registry.add_repo(registered.clone());
+        registry.add_repo(gone.clone());
+        let key = registry
+            .repositories
+            .keys()
+            .find(|k| k.ends_with("registered"))
+            .unwrap()
+            .clone();
+        assert_eq!(
+            offerable(&registry, &[key.clone(), gone, stranger, "*".into()]),
+            vec![key]
+        );
+        assert!(is_wildcard("*") && is_wildcard("/home/me/*"));
+        assert!(!is_wildcard("/home/me/code"));
     }
 
     #[test]

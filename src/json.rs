@@ -172,7 +172,7 @@ pub fn run_document(results: &[PruneResult], dry_run: bool) -> Value {
         })
         .count();
 
-    json!({
+    let mut doc = json!({
         "schema": SCHEMA_VERSION,
         "version": constants::VERSION,
         "command": "run",
@@ -184,7 +184,19 @@ pub fn run_document(results: &[PruneResult], dry_run: bool) -> Value {
             "directories_pruned": directories_pruned,
             "errors": errors,
         },
-    })
+    });
+
+    // Additive, and only when there is something to ask about: the paths an agent shows
+    // the user before running the command, which writes their global Git config.
+    let refused = crate::commands::trust::refused_in(results);
+    if !refused.is_empty() {
+        doc["git_ownership"] = json!({
+            "paths": refused.iter().map(clean_path).collect::<Vec<_>>(),
+            "fix_command": constants::FIX_OWNERSHIP_YES_COMMAND,
+            "needs_consent": true,
+        });
+    }
+    doc
 }
 
 /// Add the dry run's `recommendations` key: opt-in adapters detected but switched off.
