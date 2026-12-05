@@ -1385,12 +1385,28 @@ fn check_cache_limit(f: &mut Findings, registry: Option<&Registry>) {
     } else {
         "`devp config set cache_auto_trim true` lets the scheduled pass empty it".to_string()
     };
+    let caps = &registry.settings.cache_max_gb;
+    let uncapped: Vec<&str> = over
+        .iter()
+        .map(|&(manager, _, _)| manager)
+        .filter(|manager| !crate::commands::caches::is_capped(caps, manager))
+        .collect();
     for (manager, kind, bytes) in over {
         f.note(
             &format!("{manager} {kind}"),
             &format!(
                 "{} is over your {limit} GiB limit; {advice}",
                 output::format_bytes(bytes)
+            ),
+        );
+    }
+    if registry.settings.recommendations && !uncapped.is_empty() {
+        f.note(
+            "cache_max_gb",
+            &format!(
+                "no cap covers {}; `{}` marks it in `devp caches` once it is over",
+                uncapped.join(", "),
+                crate::commands::caches::cap_command(caps, &uncapped)
             ),
         );
     }

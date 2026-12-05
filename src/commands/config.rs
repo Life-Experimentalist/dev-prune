@@ -1143,7 +1143,7 @@ pub(crate) fn megabyte_doubt(key: &str, typed: &str) -> Option<String> {
 }
 
 /// The spelling `config get cache_max_gb` prints and `config set` reads back.
-fn format_cache_caps(caps: &std::collections::BTreeMap<String, u64>) -> String {
+pub(crate) fn format_cache_caps(caps: &std::collections::BTreeMap<String, u64>) -> String {
     if caps.is_empty() {
         return "(none)".to_string();
     }

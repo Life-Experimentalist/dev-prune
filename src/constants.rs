@@ -1160,3 +1160,7 @@ pub const STAR_MARKER: &str = "star-suggested";
 /// The one time dev-prune asks for anything, printed in front of [`REPO_URL`].
 pub const STAR_SUGGESTION: &str =
     "If dev-prune was useful, a star on GitHub helps other people find it:";
+
+/// A package manager's caches past this many gibibytes, with no `cache_max_gb` entry over
+/// them, are worth telling somebody about.
+pub const LARGE_UNCAPPED_CACHE_GIB: u64 = 20;
