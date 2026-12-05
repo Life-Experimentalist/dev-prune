@@ -17,6 +17,7 @@ use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::prelude::*;
 use ratatui::widgets::*;
 
+use crate::commands::config::accept_recommendation;
 use crate::tui::Tui;
 
 /// The control a setting is edited with.
@@ -112,7 +113,15 @@ impl ConfigRow {
     /// `None` when nothing is recommended, which is a different answer from "no" and is
     /// why the badge has three states rather than two.
     pub fn takes_advice(&self) -> Option<bool> {
-        self.recommended.map(|r| self.value == r)
+        self.advised_value().map(|advised| self.value == advised)
+    }
+
+    /// The value this row would hold if its recommendation were accepted now. Every
+    /// gesture that takes advice goes through here, so none of them can discard part of
+    /// a value the others keep.
+    fn advised_value(&self) -> Option<String> {
+        self.recommended
+            .map(|r| accept_recommendation(self.key, &self.value, r))
     }
 }
 
@@ -528,8 +537,8 @@ fn skip_ahead(state: &mut State<'_>) -> bool {
         return false;
     }
     for row in &mut state.session.rows {
-        if let Some(rec) = row.recommended {
-            row.value = rec.to_string();
+        if let Some(advised) = row.advised_value() {
+            row.value = advised;
         }
     }
     state.error = None;
@@ -611,7 +620,8 @@ fn preaccept_recommended(state: &mut State<'_>) {
 /// claims to describe — the summary reads the settings, so the settings are the truth.
 fn accepted(state: &State<'_>, index: usize) -> bool {
     let s = &state.session.suggestions[index];
-    row_value(&state.session.rows, s.key).as_deref() == Some(s.value)
+    row_value(&state.session.rows, s.key)
+        .is_some_and(|current| accept_recommendation(s.key, &current, s.value) == current)
 }
 
 /// Accept or undo one suggestion. Undoing restores what the setting had when the view
@@ -622,14 +632,14 @@ fn apply_suggestion(state: &mut State<'_>, index: usize, accept: bool) {
         let s = &state.session.suggestions[index];
         (s.key, s.value)
     };
-    let restore = state
-        .session
-        .rows
-        .iter()
-        .find(|r| r.key == key)
-        .map(|r| r.original.clone());
-    let Some(restore) = restore else { return };
-    let next = if accept { value.to_string() } else { restore };
+    let Some(row) = state.session.rows.iter().find(|r| r.key == key) else {
+        return;
+    };
+    let next = if accept {
+        accept_recommendation(key, &row.value, value)
+    } else {
+        row.original.clone()
+    };
     set_row(&mut state.session.rows, key, next);
 }
 
@@ -718,10 +728,8 @@ fn settings_key(state: &mut State<'_>, code: KeyCode) -> Option<Outcome> {
         KeyCode::Enter if !on_finish => {
             state.error = None;
             let row = &mut state.session.rows[current];
-            if let Some(rec) = row.recommended
-                && row.value != rec
-            {
-                row.value = rec.to_string();
+            if let Some(advised) = row.advised_value() {
+                row.value = advised;
             }
             let to = step(&state.setting_entries, at, true);
             state.list.select(Some(to));
@@ -2197,6 +2205,59 @@ mod tests {
             st.session.rows[1].value, "false",
             "a row with no recommendation is only stepped past, never flipped"
         );
+    }
+
+    #[test]
+    fn taking_the_cache_cap_recommendation_never_drops_a_per_manager_cap() {
+        // Reported from a real machine: the row read `default=10,go=5`, the advice read
+        // `default=10`, and Enter wrote the advice over the row, taking `go=5` with it.
+        // Every gesture that takes advice has to be checked, because each had its own
+        // copy of the overwrite.
+        let capped = |value: &str| {
+            let mut r = row("cache_max_gb", Control::CacheCaps, value);
+            r.recommended = Some("default=10");
+            r
+        };
+        let advice = || {
+            let mut s = suggestion("cache_max_gb", false);
+            s.value = "default=10";
+            s
+        };
+
+        let mut st = state(session(vec![capped("default=10,go=5")], &[]));
+        handle_key(&mut st, KeyCode::Enter);
+        assert_eq!(st.session.rows[0].value, "default=10,go=5", "Enter");
+
+        let mut st = state(session(vec![capped("default=10,go=5")], &[]));
+        skip_ahead(&mut st);
+        assert_eq!(st.session.rows[0].value, "default=10,go=5", "Shift+Enter");
+
+        let mut st = state(session(vec![capped("default=10,go=5")], &[]));
+        st.session.suggestions = vec![advice()];
+        preaccept_recommended(&mut st);
+        assert_eq!(st.session.rows[0].value, "default=10,go=5", "pre-accept");
+        apply_suggestion(&mut st, 0, true);
+        assert_eq!(st.session.rows[0].value, "default=10,go=5", "accept");
+        assert!(accepted(&st, 0), "nothing is left to take");
+        assert_eq!(st.session.rows[0].takes_advice(), Some(true));
+    }
+
+    #[test]
+    fn a_recommended_cap_is_added_beside_the_caps_already_there() {
+        let mut r = row("cache_max_gb", Control::CacheCaps, "go=5");
+        r.recommended = Some("default=10");
+        assert_eq!(r.takes_advice(), Some(false));
+        let mut st = state(session(vec![r], &[]));
+        handle_key(&mut st, KeyCode::Enter);
+        assert_eq!(st.session.rows[0].value, "default=10,go=5");
+
+        // A default of the user's own is a figure of theirs, not a gap to fill.
+        let mut r = row("cache_max_gb", Control::CacheCaps, "default=20");
+        r.recommended = Some("default=10");
+        assert_eq!(r.takes_advice(), Some(true));
+        let mut st = state(session(vec![r], &[]));
+        skip_ahead(&mut st);
+        assert_eq!(st.session.rows[0].value, "default=20");
     }
 
     #[test]

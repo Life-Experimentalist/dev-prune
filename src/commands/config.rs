@@ -1058,17 +1058,7 @@ const SETTINGS: &[Setting] = &[
         kind: Kind::CacheCaps,
         help: "Per-manager cache size caps in GiB, as `npm=10,uv=10`. Reported by `devp caches`; cleared only by `devp caches clear --over-cap`.",
         plain: "How big one ecosystem's download cache is allowed to get before dev-prune says so. It still never deletes a cache on its own.",
-        get: |s| {
-            if s.cache_max_gb.is_empty() {
-                "(none)".to_string()
-            } else {
-                s.cache_max_gb
-                    .iter()
-                    .map(|(name, gb)| format!("{name}={gb}"))
-                    .collect::<Vec<_>>()
-                    .join(",")
-            }
-        },
+        get: |s| format_cache_caps(&s.cache_max_gb),
         set: |s, v| {
             s.cache_max_gb = parse_cache_caps(v)?;
             Ok(())
@@ -1113,6 +1103,43 @@ const SETTINGS: &[Setting] = &[
         },
     },
 ];
+
+/// The spelling `config get cache_max_gb` prints and `config set` reads back.
+fn format_cache_caps(caps: &std::collections::BTreeMap<String, u64>) -> String {
+    if caps.is_empty() {
+        return "(none)".to_string();
+    }
+    caps.iter()
+        .map(|(name, gb)| format!("{name}={gb}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// What a setting holds once its recommendation is accepted over `current`.
+///
+/// For nearly every key that is the recommendation itself. `cache_max_gb` is a list of
+/// independent ceilings, so there it is the caps already set plus whichever recommended
+/// ones are missing. Writing the recommended string over the value deleted a `go=5` that
+/// had been typed in by hand, from a keypress that only meant "yes, a default too".
+pub(crate) fn accept_recommendation(key: &str, current: &str, recommended: &str) -> String {
+    if key != "cache_max_gb" {
+        return recommended.to_string();
+    }
+    let (Ok(mut caps), Ok(advised)) = (parse_cache_caps(current), parse_cache_caps(recommended))
+    else {
+        // A value that cannot be read is a value that cannot be safely rewritten.
+        return current.to_string();
+    };
+    let before = caps.len();
+    for (name, gb) in advised {
+        caps.entry(name).or_insert(gb);
+    }
+    if caps.len() == before {
+        current.to_string()
+    } else {
+        format_cache_caps(&caps)
+    }
+}
 
 /// Parse the comma-separated adapter deny-list, rejecting names that do not exist.
 ///
