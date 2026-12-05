@@ -1119,3 +1119,12 @@ pub const BIN_NAME_SHORT: &str = "devp";
 pub const INSTALLS_SEARCH_LIMIT_NOTE: &str = "devp looks in every PATH folder and in the folders \
      the install script, cargo, Homebrew, Scoop, WinGet, npm, pnpm, yarn, bun, pip, pipx and \
      uv use. A copy placed by hand in any other folder that is not on PATH cannot be found.";
+
+/// Said under the machine rows of the trust report, so the two marks explain themselves.
+/// `*` replaced `!`, which read as something having gone wrong when it meant a choice.
+pub const TRUST_LEGEND: &str = "✓ working or safe   * you changed this: dev-prune may do more";
+
+/// Said after `check_interval_days` changes. A config edit does not rewrite a schedule
+/// that is already installed, so the new number does nothing until it is installed again.
+pub const SCHEDULE_CADENCE_HINT: &str =
+    "An installed schedule keeps its old interval until you run `devp daemon install`.";

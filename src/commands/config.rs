@@ -1361,6 +1361,12 @@ fn save_settings_edits<'a>(edits: impl Iterator<Item = (&'a str, &'a str)>) -> R
     fresh.save()
 }
 
+fn hint_schedule_cadence<'a>(mut keys: impl Iterator<Item = &'a str>) {
+    if keys.any(|key| key == "check_interval_days") {
+        output::print_info(crate::constants::SCHEDULE_CADENCE_HINT);
+    }
+}
+
 fn find_setting(key: &str) -> Result<&'static Setting> {
     SETTINGS
         .iter()
@@ -1465,6 +1471,7 @@ pub fn run_set(key: &str, value: &str) -> Result<()> {
     if let Some(doubt) = megabyte_doubt(key, value) {
         output::print_warning(&format!("{doubt} It was stored as GB."));
     }
+    hint_schedule_cadence(std::iter::once(key));
 
     // The one value that carries a caveat. A catalogue nobody has proofread is still
     // worth shipping — it is how the first speaker of that language finds the mistakes
@@ -1685,7 +1692,7 @@ fn run_wizard_tui(opened: Opened) -> Result<WizardEnd> {
             "What finishing this walkthrough installs",
             String::new(),
         ));
-        for (subject, state) in setup_preview_lines() {
+        for (subject, state) in setup_preview_lines(&registry.settings) {
             declaration.push(line('!', subject, state));
         }
         declaration.push(line(
@@ -1744,6 +1751,7 @@ fn run_wizard_tui(opened: Opened) -> Result<WizardEnd> {
                 changed.len(),
                 output::plural(changed.len(), "change", "changes")
             ));
+            hint_schedule_cadence(changed.iter().map(|row| row.key));
             Ok(WizardEnd::Completed)
         }
     }
@@ -1755,7 +1763,7 @@ fn run_wizard_tui(opened: Opened) -> Result<WizardEnd> {
 /// spellings of "what you are consenting to" is one too many. The scheduler line names
 /// `run --yes` in so many words: an unattended deletion pass is the most consequential
 /// item here, and the one a reader most needs to have seen before agreeing.
-fn setup_preview_lines() -> Vec<(&'static str, String)> {
+fn setup_preview_lines(settings: &Settings) -> Vec<(&'static str, String)> {
     vec![
         (
             "Command on PATH",
@@ -1773,9 +1781,8 @@ fn setup_preview_lines() -> Vec<(&'static str, String)> {
         (
             "Background schedule",
             format!(
-                "runs `devp run --yes` every {} days — pruning without asking (while \
-                 `auto_daemon` is on)",
-                Settings::default().check_interval_days
+                "runs `devp run --yes` {}, pruning without asking (while `auto_daemon` is on)",
+                crate::commands::trust::every_days(settings.check_interval_days)
             ),
         ),
         (
@@ -1813,7 +1820,7 @@ pub fn first_run_wizard() -> Result<FirstRunDecision> {
     use std::io::Write;
     output::print_header("dev-prune setup");
     output::print_info("dev-prune is installed but not set up. Saying yes installs:");
-    for (subject, state) in setup_preview_lines() {
+    for (subject, state) in setup_preview_lines(&Registry::load()?.settings) {
         println!("    {}  {state}", output::pad_display(subject, 22));
     }
     println!();
@@ -2090,7 +2097,7 @@ fn provenance_rows() -> Vec<(&'static str, String)> {
 fn declaration_lines(
     report: &crate::commands::trust::TrustReport,
 ) -> Vec<crate::tui::config_view::DeclarationLine> {
-    use crate::commands::trust::{TrustRow, Verdict};
+    use crate::commands::trust::TrustRow;
     use crate::tui::config_view::DeclarationLine;
 
     let heading = |text: &str| DeclarationLine {
@@ -2099,11 +2106,7 @@ fn declaration_lines(
         state: String::new(),
     };
     let row = |r: &TrustRow| DeclarationLine {
-        mark: match r.verdict {
-            Verdict::Guaranteed | Verdict::Safe => '+',
-            Verdict::Widened => '!',
-            Verdict::Neutral => ' ',
-        },
+        mark: r.mark(),
         subject: r.subject.to_string(),
         state: r.state.clone(),
     };
@@ -2124,6 +2127,11 @@ fn declaration_lines(
     lines.push(heading(""));
     lines.push(heading("On this machine"));
     lines.extend(report.machine.iter().map(&row));
+    lines.push(DeclarationLine {
+        mark: ' ',
+        subject: String::new(),
+        state: crate::constants::TRUST_LEGEND.to_string(),
+    });
     lines
 }
 
@@ -2308,6 +2316,7 @@ fn run_wizard_prompts(opened: Opened) -> Result<WizardEnd> {
         "Saved {changed} {}. `devp config show` lists them all.",
         output::plural(changed, "change", "changes")
     ));
+    hint_schedule_cadence(edits.iter().map(|(key, _, _)| *key));
     Ok(WizardEnd::Completed)
 }
 
@@ -2941,6 +2950,19 @@ mod tests {
         );
         set(&mut settings, "1").unwrap();
         assert_eq!(settings.cache_limit_gib, 1);
+    }
+
+    #[test]
+    fn the_setup_preview_names_the_configured_schedule() {
+        let settings = Settings {
+            check_interval_days: 2,
+            ..Settings::default()
+        };
+        assert!(
+            setup_preview_lines(&settings)
+                .iter()
+                .any(|(_, state)| state.contains("every 2 days"))
+        );
     }
 
     #[test]

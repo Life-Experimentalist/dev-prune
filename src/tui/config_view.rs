@@ -1353,6 +1353,12 @@ fn render_declaration(frame: &mut Frame, state: &mut State<'_>) {
             }
             let (mark_style, symbol) = match d.mark {
                 '!' => (Style::default().fg(Color::Yellow), "!"),
+                '*' => (
+                    Style::default()
+                        .fg(Color::Magenta)
+                        .add_modifier(Modifier::BOLD),
+                    "*",
+                ),
                 '+' => (Style::default().fg(Color::Green), "✓"),
                 _ => (dim(), " "),
             };

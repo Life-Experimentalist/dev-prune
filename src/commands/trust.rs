@@ -21,6 +21,7 @@
 // individually so the report cannot congratulate itself in the abstract.
 
 use anyhow::Result;
+use colored::Colorize;
 
 use crate::commands::hook::{self, HookState};
 use crate::config::Registry;
@@ -44,15 +45,6 @@ pub enum Verdict {
 }
 
 impl Verdict {
-    /// The glyph in front of the row.
-    fn mark(self) -> &'static str {
-        match self {
-            Verdict::Guaranteed | Verdict::Safe => "+",
-            Verdict::Widened => "!",
-            Verdict::Neutral => " ",
-        }
-    }
-
     /// The word `--json` uses. Separate from the prose so rewording a row never breaks
     /// a script reading the document.
     fn key(self) -> &'static str {
@@ -75,6 +67,9 @@ pub struct TrustRow {
     pub state: String,
     /// How to read that state.
     pub verdict: Verdict,
+    /// A neutral row whose subject is on and working, so it is ticked like a safe one.
+    /// Only the glyph reads this: `--json` keeps the verdict words it has always had.
+    healthy: bool,
 }
 
 impl TrustRow {
@@ -89,6 +84,23 @@ impl TrustRow {
             subject,
             state: state.into(),
             verdict,
+            healthy: false,
+        }
+    }
+
+    fn ticked(mut self, healthy: bool) -> Self {
+        self.healthy = healthy;
+        self
+    }
+
+    /// The mark both screens draw: `+` is a tick, `*` a choice that lets dev-prune do
+    /// more, and a space a plain fact.
+    pub fn mark(&self) -> char {
+        match self.verdict {
+            Verdict::Guaranteed | Verdict::Safe => '+',
+            Verdict::Widened => '*',
+            Verdict::Neutral if self.healthy => '+',
+            Verdict::Neutral => ' ',
         }
     }
 
@@ -355,14 +367,19 @@ fn confirm_fix(yes: bool) -> bool {
 /// together they were most of the second this report took to build. That second was
 /// spent before the configurator drew anything at all, which read as a slow tool rather
 /// than as two processes being waited on one after the other.
-fn machine_answers() -> (String, String) {
-    let scheduler = std::thread::spawn(scheduler_state);
-    let hooks = hook_state();
+fn machine_answers() -> (
+    anyhow::Result<daemon::DaemonStatus>,
+    Option<anyhow::Result<HookState>>,
+) {
+    let scheduler = std::thread::spawn(daemon::daemon_status);
+    let hooks = hook::git_available().then(hook::state);
     // A panic in the probe must not take the report down with it: the row's whole
     // purpose is to say what is unknown.
-    let scheduler = scheduler
-        .join()
-        .unwrap_or_else(|_| "Unknown (the check did not finish)".to_string());
+    let scheduler = scheduler.join().unwrap_or_else(|_| {
+        Ok(daemon::DaemonStatus::Unknown(
+            "the check did not finish".to_string(),
+        ))
+    });
     (scheduler, hooks)
 }
 
@@ -475,14 +492,16 @@ fn guarantees() -> Vec<TrustRow> {
 fn machine_state(registry: &Registry) -> Vec<TrustRow> {
     let s = &registry.settings;
     let (scheduler, hooks) = with_progress(machine_answers);
+    let (scheduler, scheduler_healthy) = describe_scheduler(scheduler, s.check_interval_days);
+    let (hooks, hooks_healthy) = describe_hooks(hooks);
     let mut rows = vec![
         TrustRow::new(
             "network",
             "Network requests",
             if s.update_check {
                 format!(
-                    "Release check against GitHub, every {} days",
-                    s.update_check_interval_days
+                    "Release check against GitHub, {}",
+                    every_days(s.update_check_interval_days)
                 )
             } else {
                 "None — the release check is off".to_string()
@@ -510,7 +529,8 @@ fn machine_state(registry: &Registry) -> Vec<TrustRow> {
             } else {
                 Verdict::Safe
             },
-        ),
+        )
+        .ticked(s.auto_update && !s.version_lock),
         TrustRow::new(
             "confirmation",
             "Confirmation before deleting",
@@ -544,8 +564,9 @@ fn machine_state(registry: &Registry) -> Vec<TrustRow> {
             "Background scheduler",
             scheduler,
             Verdict::Neutral,
-        ),
-        TrustRow::new("git_hooks", "Git hooks", hooks, Verdict::Neutral),
+        )
+        .ticked(scheduler_healthy),
+        TrustRow::new("git_hooks", "Git hooks", hooks, Verdict::Neutral).ticked(hooks_healthy),
     ];
 
     // Opt-in adapters delete compiled output, which every other adapter refuses to do.
@@ -898,33 +919,62 @@ fn opt_in_adapters(registry: &Registry) -> Vec<&'static str> {
     .collect()
 }
 
-/// Whether anything prunes on its own on this machine.
-fn scheduler_state() -> String {
-    match daemon::daemon_status() {
-        Ok(daemon::DaemonStatus::Installed) => "Installed — prunes on its own".to_string(),
-        Ok(daemon::DaemonStatus::NotInstalled) => {
-            "Not installed — nothing runs unless you run it".to_string()
-        }
-        Ok(daemon::DaemonStatus::Unknown(why)) => format!("Unknown ({why})"),
-        Err(e) => format!("Unknown ({e})"),
+/// "every day" or "every 7 days".
+pub(crate) fn every_days(days: impl std::fmt::Display) -> String {
+    match days.to_string().as_str() {
+        "1" => "every day".to_string(),
+        n => format!("every {n} days"),
     }
 }
 
-/// Whether Git hooks auto-register repositories on this machine.
-fn hook_state() -> String {
-    if !hook::git_available() {
-        return "Not installed — git is not on PATH".to_string();
+/// The scheduler row's words, and whether anything prunes on its own on this machine.
+///
+/// The interval is the configured one and is worded that way: the installed schedule is
+/// not read back, so this must not claim to know what it was installed with.
+fn describe_scheduler(
+    status: anyhow::Result<daemon::DaemonStatus>,
+    interval_days: u64,
+) -> (String, bool) {
+    match status {
+        Ok(daemon::DaemonStatus::Installed) => (
+            format!(
+                "Installed, prunes on its own (configured: {})",
+                every_days(interval_days)
+            ),
+            true,
+        ),
+        Ok(daemon::DaemonStatus::NotInstalled) => (
+            "Not installed, nothing runs unless you run it".to_string(),
+            false,
+        ),
+        Ok(daemon::DaemonStatus::Unknown(why)) => (format!("Unknown ({why})"), false),
+        Err(e) => (format!("Unknown ({e})"), false),
     }
-    match hook::state() {
-        Ok(HookState::Active) => "Installed — new repositories register themselves".to_string(),
-        Ok(HookState::Absent) => {
-            "Not installed — repositories register only when you say so".to_string()
-        }
+}
+
+/// The Git hooks row's words, and whether they register repositories. `None` is a
+/// machine with no `git` to ask.
+fn describe_hooks(state: Option<anyhow::Result<HookState>>) -> (String, bool) {
+    let Some(state) = state else {
+        return ("Not installed, git is not on PATH".to_string(), false);
+    };
+    match state {
+        Ok(HookState::Active) => (
+            "Installed, new repositories register themselves".to_string(),
+            true,
+        ),
+        Ok(HookState::Absent) => (
+            "Not installed, repositories register only when you say so".to_string(),
+            false,
+        ),
         Ok(HookState::Chained { previous, .. }) => {
-            format!("Installed, chained to `{previous}`")
+            (format!("Installed, chained to `{previous}`"), true)
         }
-        Ok(HookState::Foreign(p)) => format!("Not ours — `core.hooksPath` belongs to `{p}`"),
-        Err(e) => format!("Unknown ({e})"),
+        Ok(HookState::Foreign(p)) => (
+            format!("Not ours, `core.hooksPath` belongs to `{p}`"),
+            false,
+        ),
+        Err(e) => (format!("Unknown ({e})"), false),
     }
 }
 
@@ -944,6 +994,8 @@ fn print_report(report: &TrustReport) {
     for row in &report.machine {
         print_row(row);
     }
+    println!();
+    println!("  {}", constants::TRUST_LEGEND);
 
     println!();
     let widened = report.widened();
@@ -1039,12 +1091,12 @@ fn print_binaries(binaries: &[BinaryIdentity]) {
 }
 
 fn print_row(row: &TrustRow) {
-    println!(
-        "  {}  {:<30} {}",
-        row.verdict.mark(),
-        row.subject,
-        row.state
-    );
+    let mark = match row.mark() {
+        '+' => "✓".green().to_string(),
+        '*' => "*".magenta().bold().to_string(),
+        other => other.to_string(),
+    };
+    println!("  {mark}  {:<30} {}", row.subject, row.state);
 }
 
 #[cfg(test)]
@@ -1124,6 +1176,55 @@ mod tests {
         // Named, not counted: a report that says "3 settings" and stops is a report
         // nobody can act on.
         assert!(widened.contains(&"Opt-in adapters"));
+    }
+
+    #[test]
+    fn a_working_scheduler_and_hooks_are_ticked_without_changing_their_json_word() {
+        let (state, healthy) = describe_scheduler(Ok(daemon::DaemonStatus::Installed), 3);
+        assert!(healthy && state.contains("every 3 days"), "{state}");
+        assert!(!describe_scheduler(Ok(daemon::DaemonStatus::NotInstalled), 3).1);
+        assert!(describe_hooks(Some(Ok(HookState::Active))).1);
+        assert!(!describe_hooks(Some(Ok(HookState::Absent))).1);
+        assert!(!describe_hooks(None).1);
+
+        let row = TrustRow::new("scheduler", "Background scheduler", state, Verdict::Neutral)
+            .ticked(healthy);
+        assert_eq!((row.mark(), row.verdict_key()), ('+', "neutral"));
+    }
+
+    #[test]
+    fn a_choice_that_widens_is_marked_as_chosen_rather_than_wrong() {
+        let mut registry = Registry::default();
+        registry.settings.allow_manifest_rewrite = true;
+        registry.settings.enable_gradle = true;
+        registry.settings.auto_update = true;
+        let report = build(&registry);
+        let row = |key: &str| report.machine.iter().find(|r| r.key == key).unwrap();
+        for key in ["lockfile_rewrite", "opt_in_adapters"] {
+            assert_eq!(
+                (row(key).mark(), row(key).verdict_key()),
+                ('*', "widened"),
+                "{key}"
+            );
+        }
+        assert_eq!(row("auto_update").mark(), '+');
+    }
+
+    #[test]
+    fn the_release_check_row_names_the_configured_interval() {
+        let mut registry = Registry::default();
+        registry.settings.update_check = true;
+        let mut network = |days| {
+            registry.settings.update_check_interval_days = days;
+            build(&registry)
+                .machine
+                .into_iter()
+                .find(|r| r.key == "network")
+                .unwrap()
+                .state
+        };
+        assert!(network(3).ends_with("every 3 days"));
+        assert!(network(1).ends_with("every day"));
     }
 
     #[test]
