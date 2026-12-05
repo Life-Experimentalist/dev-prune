@@ -224,13 +224,22 @@ pub fn run(top: Option<usize>, drift: bool, json_output: bool) -> Result<()> {
     }
 
     if crate::tui::full_screen_is_usable() {
-        // Interactive TUI — pass a loader closure so the TUI can reload after
-        // the user toggles ignore config in .devprune.json or presence of ignore.devprune.json on any repo.
-        // It applies the same trim, so the indices it hands back still address `repos`.
+        // The dashboard opens on the scan above. The closure is for the reload after the
+        // user toggles ignore config on a repository, and applies the same trim.
         let registry_ref = &registry;
-        match status_view::render_status_tui(&|| {
-            engine::take_top(&engine::get_full_status(registry_ref), top)
-        }) {
+        let rescan = || {
+            let bar = output::create_progress_bar(
+                "Rescanning repositories",
+                registry_ref
+                    .repositories
+                    .len()
+                    .saturating_sub(inactive.len()) as u64,
+            );
+            let scanned = scan_with_progress(registry_ref, Some(&bar));
+            bar.finish_and_clear();
+            engine::take_top(&scanned, top)
+        };
+        match status_view::render_status_tui(&repos, &rescan) {
             Ok(Some(candidates)) if !candidates.is_empty() => {
                 // User confirmed a prune from within the status view. The TUI hands
                 // back paths, not indices — an `i` toggle reloads its list, and

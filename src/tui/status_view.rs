@@ -117,6 +117,10 @@ impl Filter {
 
 struct StatusApp<'a> {
     repos: &'a [RepoStatusEntry],
+    /// Display name per index into `repos`, worked out once per load. A name reads the
+    /// repository's `.devprune.json` and compares against every other path, which is far
+    /// too much to repeat for every row on every redraw.
+    names: Vec<String>,
     /// Indices into `repos`, filtered and sorted — the rows actually on screen.
     ///
     /// The table addresses this, everything else addresses `repos`. Keeping the two
@@ -209,8 +213,14 @@ impl<'a> StatusApp<'a> {
         let mut table_state = TableState::default();
         table_state.select(Some(0));
         let (detail_tx, detail_rx) = mpsc::channel();
+        let all_paths: Vec<_> = repos.iter().map(|r| r.path.clone()).collect();
+        let names = repos
+            .iter()
+            .map(|r| crate::engine::compute_display_name(&r.path, &all_paths))
+            .collect();
         let mut app = Self {
             repos,
+            names,
             view: Vec::new(),
             table_state,
             selected,
@@ -586,17 +596,24 @@ fn tools_summary(repos: &[RepoStatusEntry]) -> Vec<(&'static str, u64, usize)> {
 ///
 /// Re-runs automatically when the user toggles ignore config in `devprune.json` so the
 /// status reflects the change immediately.
+///
+/// `scanned` is the scan the caller has already done and shown progress for. `rescan` is
+/// only for the reload after a toggle, and has to show its own progress: a scan takes
+/// tens of seconds on a large registry, and the first version of this ran a second one
+/// behind a blank screen before the dashboard appeared.
 pub fn render_status_tui(
-    repos_loader: &dyn Fn() -> Vec<RepoStatusEntry>,
+    scanned: &[RepoStatusEntry],
+    rescan: &dyn Fn() -> Vec<RepoStatusEntry>,
 ) -> Result<Option<Vec<PathBuf>>> {
+    let mut reloaded: Option<Vec<RepoStatusEntry>> = None;
     loop {
-        let repos = repos_loader();
+        let repos = reloaded.as_deref().unwrap_or(scanned);
 
         if repos.is_empty() {
             return Ok(None);
         }
 
-        let mut app = StatusApp::new(&repos);
+        let mut app = StatusApp::new(repos);
         {
             // Scoped so the terminal is restored before anything below prints, and on
             // every exit path from the loop — return, error, or panic.
@@ -607,6 +624,8 @@ pub fn render_status_tui(
 
         if app.should_reload {
             // User toggled ignore — reload and re-render
+            drop(app);
+            reloaded = Some(rescan());
             continue;
         }
 
@@ -992,11 +1011,6 @@ fn render_ui(frame: &mut Frame, app: &mut StatusApp) {
     // foreground is the only colour guaranteed readable on both light and dark themes.
     let highlighted_row = app.table_state.selected();
 
-    // Once per frame, not once per row — display names are relative to each other,
-    // so the row closure below needs the full list, but rebuilding it n times made
-    // every redraw O(n²) in path clones.
-    let all_paths: Vec<_> = app.repos.iter().map(|r| r.path.clone()).collect();
-
     let rows: Vec<Row> = app
         .view
         .iter()
@@ -1024,7 +1038,7 @@ fn render_ui(frame: &mut Frame, app: &mut StatusApp) {
                 Cell::from(format!("{}", row + 1)).style(Style::default().fg(Color::DarkGray))
             };
 
-            let path_str = crate::engine::compute_display_name(&repo.path, &all_paths);
+            let path_str = app.names[i].clone();
 
             let reason_str = repo.reason.to_string();
             let adapters_str = if repo.adapters.is_empty() {
@@ -1356,7 +1370,7 @@ fn render_ui(frame: &mut Frame, app: &mut StatusApp) {
 
     if let Some((idx, would_ignore)) = app.pending_ignore {
         let repo = &app.repos[idx];
-        let name = crate::engine::compute_display_name(&repo.path, &all_paths);
+        let name = &app.names[idx];
         let (title, question) = if would_ignore {
             (
                 " Ignore repository ",
