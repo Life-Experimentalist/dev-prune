@@ -878,15 +878,33 @@ pub const WINDOWS_WINDOWLESS_BIN: &str = "devpw.exe";
 /// an empty file in the config directory — so the vocabulary must not imply otherwise.
 pub const SCHEDULER_WINDOWLESS_REFUSED_MARKER: &str = "scheduler-windowless-refused";
 
-/// Marker recording that this machine's scheduler refused the re-registration that
-/// lifts the power gates off the task (see `windows::apply_power_settings`). Same
-/// contract as the windowless marker above: written on refusal so settled passes stop
-/// retrying, swept by the next explicit install.
-pub const SCHEDULER_POWER_REFUSED_MARKER: &str = "scheduler-power-refused";
+/// Marker recording that this machine's scheduler refused an update to the registered
+/// definition (see `windows::apply_registration`). It holds the changes that were refused,
+/// so the same request is not repeated on every pass while a different one (a new
+/// interval, say) is still tried. Swept by the next explicit install.
+pub const SCHEDULER_SYNC_REFUSED_MARKER: &str = "scheduler-sync-refused";
 
-/// Scratch file the power-settings re-registration writes the patched task XML to,
-/// inside the config directory. `schtasks /Create /XML` only reads from a file.
-pub const SCHEDULER_POWER_PATCH_FILE: &str = "task-power-patch.xml";
+/// Scratch file a re-registration writes the patched task XML to, inside the config
+/// directory. `schtasks /Create /XML` only reads from a file.
+pub const SCHEDULER_PATCH_FILE: &str = "task-patch.xml";
+
+/// The arguments the scheduled task runs the binary with. `--yes` because a scheduled
+/// run has no console, so a prompt would read EOF and abort it.
+pub const SCHEDULER_ARGUMENTS: &str = "run --yes --daemon";
+
+/// What the registered background task, LaunchAgent and systemd units say they are.
+///
+/// No version number: the text is part of the definition that is compared for drift, so
+/// a version in it would re-register on every upgrade. One line, with no angle brackets,
+/// ampersands or double hyphens, because it is also written into a plist XML comment and
+/// a systemd `Description=`.
+pub const SCHEDULER_DESCRIPTION: &str = "Removes dependency folders from Git repositories \
+    you have not used for a while, when a lockfile can rebuild them. Installed by \
+    dev-prune. To change how often it runs, use devp config set check_interval_days. To \
+    remove it, use devp daemon uninstall.";
+
+/// The `Author` recorded on the Windows task.
+pub const SCHEDULER_AUTHOR: &str = "dev-prune";
 
 /// Label of the macOS LaunchAgent the daemon registers (also names its plist file).
 pub const MACOS_LAUNCHD_LABEL: &str = "com.devprune.daemon";

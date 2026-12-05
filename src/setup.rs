@@ -757,23 +757,16 @@ pub fn ensure_daemon(interval_days: u64) -> Outcome {
                 Err(e) => Outcome::Failed(format!("{e:#}")),
             }
         }
-        // A task registered by a version that took Windows' power defaults never runs
-        // on a laptop that lives on battery, and a missed trigger is skipped rather
-        // than caught up. Patch the settings in place — an XML round-trip, not a
-        // reinstall, so the trigger time the user already has stays put. A scheduler
-        // that refuses remembers the refusal and is not asked again.
-        Ok(daemon::DaemonStatus::Installed) if daemon::wants_power_upgrade() => {
-            match daemon::apply_power_settings() {
-                Ok(()) => Outcome::Installed,
-                Err(e) => Outcome::Failed(format!("{e:#}")),
-            }
-        }
         // A settled task still needs its windowless twin kept current: the twin
         // is a copy of the binary, so an upgrade that replaced the binary would otherwise
         // leave the daemon firing the previous release. No-op on the other platforms, and
         // when no twin is in use.
         Ok(daemon::DaemonStatus::Installed) => {
             daemon::refresh_windowless_twin();
+            // Whatever else has drifted from this release and these settings (interval,
+            // program, working directory, description, power settings) is patched in
+            // place, which keeps the time of day the user already has.
+            let synced = daemon::sync_registration(interval_days);
             // The refresh above sources from the devpw beside the running binary, which
             // is the *previous* delivery's copy after an upgrade the old console
             // performed, and the scheduled pass itself runs devpw, so nothing devpw
@@ -782,9 +775,15 @@ pub fn ensure_daemon(interval_days: u64) -> Outcome {
             // can close that loop: reconcile the twin against the release itself. It
             // stands down under `DEV_PRUNE_OFFLINE` and `version_lock`, and only ever
             // moves an existing, stale twin forward.
-            match crate::commands::update::repair_windowless_twins() {
-                Outcome::Installed => Outcome::Installed,
-                Outcome::Failed(why) => Outcome::Failed(why),
+            let twin = crate::commands::update::repair_windowless_twins();
+            match (synced, twin) {
+                (Err(e), _) => Outcome::Failed(format!("{e:#}")),
+                (_, Outcome::Failed(why)) => Outcome::Failed(why),
+                (Ok(changes), twin)
+                    if !changes.is_empty() || matches!(twin, Outcome::Installed) =>
+                {
+                    Outcome::Installed
+                }
                 _ => Outcome::AlreadyPresent,
             }
         }
@@ -800,6 +799,68 @@ pub fn ensure_daemon(interval_days: u64) -> Outcome {
             Outcome::Skipped(format!("scheduler state could not be read — {why}"))
         }
         Err(e) => Outcome::Failed(format!("{e:#}")),
+    }
+}
+
+/// Push a newly chosen `check_interval_days` into the registered schedule. The setting
+/// means nothing until the scheduler has it. Called only when someone changes it, so
+/// `auto_setup` does not apply; the environment switch, which promises that nothing
+/// outside the config directory is touched, does.
+pub fn reschedule_if_interval_changed(before: u64, after: u64) {
+    let after = after.max(1);
+    if before.max(1) == after {
+        return;
+    }
+    if no_auto_setup_requested() {
+        output::print_info(&format!(
+            "{} is set, so the background schedule was left as it is.",
+            constants::ENV_NO_AUTO_SETUP
+        ));
+        return;
+    }
+    match daemon::daemon_status() {
+        Ok(daemon::DaemonStatus::Installed) => {}
+        Ok(daemon::DaemonStatus::NotInstalled) => {
+            output::print_info(
+                "No background schedule is installed. `devp daemon install` creates one.",
+            );
+            return;
+        }
+        Ok(daemon::DaemonStatus::Unknown(why)) => {
+            output::print_warning(&format!(
+                "Saved, but the background schedule could not be read: {why}"
+            ));
+            return;
+        }
+        Err(e) => {
+            output::print_warning(&format!(
+                "Saved, but the background schedule could not be read: {e:#}"
+            ));
+            return;
+        }
+    }
+    match daemon::sync_registration(after) {
+        Err(e) => output::print_warning(&format!(
+            "Saved, but the background schedule could not be updated: {e:#}\n    \
+             Run `devp daemon install` to register it again."
+        )),
+        // Read back instead of trusting the call: a scheduler can refuse an update, and
+        // saying "every N days" over a task that still says something else is the bug
+        // this function exists to end.
+        Ok(changes) => {
+            if daemon::registration_drift(after)
+                .is_some_and(|drift| drift.changes.iter().any(|c| c.starts_with("interval")))
+            {
+                output::print_warning(
+                    "Saved, but the background schedule still has the old interval. \
+                     Run `devp daemon install` to register it again.",
+                );
+            } else if !changes.is_empty() {
+                output::print_success(&format!(
+                    "The background schedule now runs every {after} day(s)."
+                ));
+            }
+        }
     }
 }
 

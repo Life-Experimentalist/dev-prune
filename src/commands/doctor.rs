@@ -1023,7 +1023,18 @@ fn check_integrations(f: &mut Findings, registry: Option<&Registry>) {
     }
 
     match daemon::daemon_status() {
-        Ok(daemon::DaemonStatus::Installed) => check_scheduler_target(f),
+        Ok(daemon::DaemonStatus::Installed) => {
+            // A task pointing at a deleted binary is re-registered whole, so listing
+            // what else differs about it would only repeat the fix.
+            if !check_scheduler_target(f) {
+                check_scheduler_definition(
+                    f,
+                    registry.map_or(constants::DEFAULT_CHECK_INTERVAL_DAYS, |r| {
+                        r.settings.check_interval_days
+                    }),
+                );
+            }
+        }
         Ok(daemon::DaemonStatus::NotInstalled) => f.warn(
             "Scheduler",
             "not installed — nothing prunes on its own. `devp daemon install` adds it.",
@@ -1160,15 +1171,38 @@ fn check_repo_last_pass(f: &mut Findings, key: &Path) {
     }
 }
 
-fn check_scheduler_target(f: &mut Findings) {
-    if report_integration_target(
+fn check_scheduler_target(f: &mut Findings) -> bool {
+    let dead = report_integration_target(
         f,
         "Scheduler",
         "installed",
         daemon::registered_exe_path(),
         "Re-register it with `devp daemon install`.",
-    ) {
+    );
+    if dead {
         f.fixable_problem(Repair::Scheduler);
+    }
+    dead
+}
+
+/// Whether the registered entry still says what this release and these settings would
+/// register. An entry that fires on the old interval looks perfectly healthy otherwise.
+fn check_scheduler_definition(f: &mut Findings, interval_days: u64) {
+    let Some(drift) = daemon::registration_drift(interval_days) else {
+        return;
+    };
+    let changes = drift.changes.join("; ");
+    if drift.refused {
+        f.warn(
+            "Scheduler settings",
+            &format!(
+                "out of date, and the scheduler refused the last update ({changes}). \
+                 `devp daemon install` registers it again."
+            ),
+        );
+    } else {
+        f.warn("Scheduler settings", &format!("out of date ({changes})"));
+        f.fixable(Repair::Scheduler);
     }
 }
 

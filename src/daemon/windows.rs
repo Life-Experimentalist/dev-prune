@@ -3,10 +3,11 @@
 
 // Windows Task Scheduler integration.
 
-use crate::constants::{WINDOWS_TASK_NAME as TASK_NAME, WINDOWS_WINDOWLESS_BIN};
-use crate::daemon::{DaemonStatus, get_exe_path};
-use crate::spawn;
+use crate::constants::{self, WINDOWS_TASK_NAME as TASK_NAME, WINDOWS_WINDOWLESS_BIN};
+use crate::daemon::{DaemonStatus, Drift, get_exe_path};
+use crate::{scheduler_log, spawn};
 use anyhow::{Context, Result};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 /// Builds the schtasks command arguments for installation.
@@ -25,7 +26,7 @@ pub fn build_install_command(exe_path: &str, interval_days: u64) -> Vec<String> 
         "/TR".to_string(),
         // `--yes` is required: a scheduled task has no console, so a prompt would
         // read EOF and abort the run.
-        format!("\"{}\" run --yes --daemon", exe_path),
+        format!("\"{}\" {}", exe_path, constants::SCHEDULER_ARGUMENTS),
         "/F".to_string(),
     ]
 }
@@ -86,14 +87,34 @@ fn sweep_refusal_markers(dir: &Path) {
     }
 }
 
-/// Marker recording that this machine's scheduler refused the power-settings
-/// re-registration. Same contract as the windowless marker: without it, every settled
-/// setup pass would retry the XML round-trip against a scheduler that has already said
-/// no, churning the task on every single `devp` invocation.
-fn power_refused_marker() -> Option<PathBuf> {
+/// Marker recording a definition update this machine's scheduler refused. Same contract
+/// as the windowless marker: without it, every settled setup pass would retry the XML
+/// round-trip against a scheduler that has already said no, churning the task on every
+/// single `devp` invocation.
+fn sync_refused_marker() -> Option<PathBuf> {
     crate::config::Registry::config_dir()
         .ok()
-        .map(|dir| dir.join(crate::constants::SCHEDULER_POWER_REFUSED_MARKER))
+        .map(|dir| dir.join(constants::SCHEDULER_SYNC_REFUSED_MARKER))
+}
+
+/// Whether exactly these changes were refused last time. A different set is a different
+/// request, such as a newly chosen interval, and is worth asking for.
+fn refused_before(changes: &[String]) -> bool {
+    sync_refused_marker()
+        .and_then(|marker| std::fs::read_to_string(marker).ok())
+        .is_some_and(|refused| refused == changes.join("\n"))
+}
+
+fn record_refusal(changes: &[String]) {
+    if let Some(marker) = sync_refused_marker() {
+        let _ = std::fs::write(marker, changes.join("\n"));
+    }
+}
+
+fn clear_refusal() {
+    if let Some(marker) = sync_refused_marker() {
+        let _ = std::fs::remove_file(marker);
+    }
 }
 
 /// Rewrite a task definition so a laptop actually runs it, or `None` if it already
@@ -156,27 +177,301 @@ fn encode_schtasks_xml(xml: &str) -> Vec<u8> {
     bytes
 }
 
-/// Re-register the task with the power gates lifted, keeping everything else —
-/// trigger time, logon type, binary — exactly as it is.
+/// The parts of the task definition dev-prune owns. Anything not named here (the
+/// principal and logon type, other trigger and settings choices) belongs to the
+/// registration tier or to the user, and is carried through untouched.
+struct Wanted<'a> {
+    interval_days: u64,
+    /// The binary the task should run, when one is known.
+    program: Option<&'a Path>,
+    /// A time of day to put back after a re-registration reset it to "now".
+    start_time: Option<&'a str>,
+}
+
+fn escape_xml(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// `&amp;` last, or it would re-expand the ampersands the other replacements produced.
+fn unescape_xml(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+/// The byte range of the text inside the first `<name>` element within `within`.
 ///
-/// Export, patch, re-import: the exported XML carries the `<StartBoundary>`, so unlike
-/// a fresh `/SC DAILY` registration this never moves the task's time-of-day. A task
-/// that already has the right settings, or no task at all, is left untouched. A
-/// scheduler that refuses the re-import keeps the working (if gated) task and writes
-/// the refusal marker so settled passes stop asking.
-pub fn apply_power_settings() -> Result<()> {
-    let Some(xml) = task_xml() else {
-        return Ok(());
-    };
-    let Some(patched) = patch_power_settings_xml(&xml) else {
-        if let Some(marker) = power_refused_marker() {
-            let _ = std::fs::remove_file(marker);
+/// The character after the name is checked because `<Exec` is also how
+/// `<ExecutionTimeLimit>` starts, and that one comes first in an exported task.
+fn content_of(doc: &str, within: &Range<usize>, name: &str) -> Option<Range<usize>> {
+    let open = format!("<{name}");
+    let close = format!("</{name}>");
+    let mut from = within.start;
+    loop {
+        let after = from + doc[from..within.end].find(&open)? + open.len();
+        let next = doc[after..within.end].chars().next()?;
+        if next == '>' || next.is_whitespace() {
+            let tag_end = after + doc[after..within.end].find('>')?;
+            if !doc[..tag_end].ends_with('/') {
+                let start = tag_end + 1;
+                let end = start + doc[start..within.end].find(&close)?;
+                return Some(start..end);
+            }
         }
-        return Ok(());
+        from = after;
+    }
+}
+
+/// The unescaped, trimmed text of `<name>` inside the first `<parent>`.
+fn child_text(doc: &str, parent: &str, name: &str) -> Option<String> {
+    let outer = content_of(doc, &(0..doc.len()), parent)?;
+    let inner = content_of(doc, &outer, name)?;
+    Some(unescape_xml(doc[inner].trim()))
+}
+
+/// Where a missing element goes. The `Exec` element is a sequence in the task schema, so
+/// its children cannot simply be appended in any order.
+enum Place {
+    First,
+    Last,
+    After(&'static str),
+}
+
+/// Make `<name>` inside the first `<parent>` read `value`. Returns the old text when that
+/// changed the document (empty when the element was not there at all).
+fn set_child(
+    doc: &mut String,
+    parent: &str,
+    name: &str,
+    value: &str,
+    place: Place,
+) -> Option<String> {
+    let outer = content_of(doc, &(0..doc.len()), parent)?;
+    if let Some(inner) = content_of(doc, &outer, name) {
+        let old = unescape_xml(doc[inner.clone()].trim());
+        if old == value {
+            return None;
+        }
+        doc.replace_range(inner, &escape_xml(value));
+        return Some(old);
+    }
+    let at = match place {
+        Place::First => outer.start,
+        Place::Last => outer.start + doc[outer.clone()].trim_end().len(),
+        Place::After(sibling) => {
+            let close = format!("</{sibling}>");
+            doc[outer.clone()]
+                .find(&close)
+                .map_or(outer.end, |i| outer.start + i + close.len())
+        }
     };
+    doc.insert_str(
+        at,
+        &format!("\n      <{name}>{}</{name}>", escape_xml(value)),
+    );
+    Some(String::new())
+}
+
+fn or_none(old: &str) -> &str {
+    if old.is_empty() { "(none)" } else { old }
+}
+
+/// The days between runs of a daily trigger. A trigger of some other kind, set up by
+/// hand, has no such number and is left alone.
+fn registered_interval(xml: &str) -> Option<u64> {
+    let by_day = content_of(xml, &(0..xml.len()), "ScheduleByDay")?;
+    match content_of(xml, &by_day, "DaysInterval") {
+        Some(days) => xml[days].trim().parse().ok(),
+        // The schema's default.
+        None => Some(1),
+    }
+}
+
+/// The time of day the task starts at, from `<StartBoundary>2026-08-22T09:44:00`.
+fn registered_start_time(xml: &str) -> Option<String> {
+    let boundary = child_text(xml, "CalendarTrigger", "StartBoundary")?;
+    Some(boundary.split_once('T')?.1.to_string())
+}
+
+/// Bring a task definition up to what `wanted` describes, returning the new document and
+/// one "old -> new" line per change, or `None` when it already matches.
+fn patch_task_xml(xml: &str, wanted: &Wanted) -> Option<(String, Vec<String>)> {
+    let mut doc = xml.to_string();
+    for name in ["RegistrationInfo", "Description", "Author", "ScheduleByDay"] {
+        for empty in [format!("<{name} />"), format!("<{name}/>")] {
+            doc = doc.replace(&empty, &format!("<{name}></{name}>"));
+        }
+    }
+    let mut changes = Vec::new();
+
+    let interval = wanted.interval_days.clamp(1, 365);
+    if let Some(current) = registered_interval(&doc)
+        && current != interval
+        && set_child(
+            &mut doc,
+            "ScheduleByDay",
+            "DaysInterval",
+            &interval.to_string(),
+            Place::First,
+        )
+        .is_some()
+    {
+        changes.push(format!(
+            "interval every {current} day(s) -> every {interval} day(s)"
+        ));
+    }
+
+    if let Some(time) = wanted.start_time
+        && let Some(boundary) = child_text(&doc, "CalendarTrigger", "StartBoundary")
+        && let Some((date, current)) = boundary.split_once('T')
+        && current != time
+        && set_child(
+            &mut doc,
+            "CalendarTrigger",
+            "StartBoundary",
+            &format!("{date}T{time}"),
+            Place::First,
+        )
+        .is_some()
+    {
+        changes.push(format!("start time {current} -> {time}"));
+    }
+
+    if let Some(program) = wanted.program {
+        let current = parse_registered_command(&doc);
+        let same = current.as_deref().is_some_and(|current| {
+            current
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&program.to_string_lossy())
+        });
+        let quoted = format!("\"{}\"", program.display());
+        if !same && set_child(&mut doc, "Exec", "Command", &quoted, Place::First).is_some() {
+            let current = current.map(|c| c.display().to_string()).unwrap_or_default();
+            changes.push(format!(
+                "program {} -> {}",
+                or_none(&current),
+                program.display()
+            ));
+        }
+    }
+
+    if let Some(old) = set_child(
+        &mut doc,
+        "Exec",
+        "Arguments",
+        constants::SCHEDULER_ARGUMENTS,
+        Place::After("Command"),
+    ) {
+        changes.push(format!(
+            "arguments {} -> {}",
+            or_none(&old),
+            constants::SCHEDULER_ARGUMENTS
+        ));
+    }
+
+    if let Some(folder) = parse_registered_command(&doc)
+        .as_deref()
+        .and_then(Path::parent)
+        .filter(|folder| !folder.as_os_str().is_empty())
+    {
+        let folder = folder.display().to_string();
+        if let Some(old) = set_child(&mut doc, "Exec", "WorkingDirectory", &folder, Place::Last) {
+            changes.push(format!("working directory {} -> {folder}", or_none(&old)));
+        }
+    }
+
+    if content_of(&doc, &(0..doc.len()), "RegistrationInfo").is_none()
+        && let Some(task) = doc.find("<Task ")
+        && let Some(end) = doc[task..].find('>')
+    {
+        doc.insert_str(
+            task + end + 1,
+            "\n  <RegistrationInfo>\n  </RegistrationInfo>",
+        );
+    }
+    if let Some(old) = set_child(
+        &mut doc,
+        "RegistrationInfo",
+        "Description",
+        constants::SCHEDULER_DESCRIPTION,
+        Place::Last,
+    ) {
+        changes.push(format!(
+            "description {} -> the current dev-prune text",
+            or_none(&old)
+        ));
+    }
+    if let Some(old) = set_child(
+        &mut doc,
+        "RegistrationInfo",
+        "Author",
+        constants::SCHEDULER_AUTHOR,
+        Place::Last,
+    ) {
+        changes.push(format!(
+            "author {} -> {}",
+            or_none(&old),
+            constants::SCHEDULER_AUTHOR
+        ));
+    }
+
+    if let Some(lifted) = patch_power_settings_xml(&doc) {
+        doc = lifted;
+        changes.push(
+            "power settings -> start on battery, keep running when unplugged, run a missed \
+             start as soon as possible"
+                .to_string(),
+        );
+    }
+
+    (!changes.is_empty()).then_some((doc, changes))
+}
+
+/// The managed copy of whichever binary the task names: the windowless twin for a task
+/// that runs the twin, the console binary otherwise. `None` when that file is not there,
+/// because moving a working task onto a missing one would break it.
+fn managed_counterpart(registered: &Path, managed: &Path) -> Option<PathBuf> {
+    let windowless = registered
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case(WINDOWS_WINDOWLESS_BIN));
+    let counterpart = if windowless {
+        windowless_twin_path(managed)
+    } else {
+        managed.to_path_buf()
+    };
+    counterpart.is_file().then_some(counterpart)
+}
+
+/// What would have to change for the registered `xml` to match this release and these
+/// settings. `managed_exe_path` and not `stable_exe_path`: asking a question must not
+/// copy binaries around.
+fn pending_update(
+    xml: &str,
+    interval_days: u64,
+    start_time: Option<&str>,
+) -> Option<(String, Vec<String>)> {
+    let program = parse_registered_command(xml).and_then(|registered| {
+        managed_counterpart(&registered, &crate::setup::managed_exe_path().ok()?)
+    });
+    patch_task_xml(
+        xml,
+        &Wanted {
+            interval_days,
+            program: program.as_deref(),
+            start_time,
+        },
+    )
+}
+
+/// Hand a complete definition to the scheduler, replacing the task.
+fn import_task_xml(xml: &str) -> Result<()> {
     let dir = crate::config::Registry::config_dir()?;
-    let patch_file = dir.join(crate::constants::SCHEDULER_POWER_PATCH_FILE);
-    std::fs::write(&patch_file, encode_schtasks_xml(&patched))
+    let patch_file = dir.join(constants::SCHEDULER_PATCH_FILE);
+    std::fs::write(&patch_file, encode_schtasks_xml(xml))
         .context("Failed to write the patched task definition")?;
     let output = spawn::command("schtasks")
         .args([
@@ -189,41 +484,85 @@ pub fn apply_power_settings() -> Result<()> {
         ])
         .output();
     let _ = std::fs::remove_file(&patch_file);
-    match output {
-        Ok(out) if out.status.success() => {
-            if let Some(marker) = power_refused_marker() {
-                let _ = std::fs::remove_file(marker);
-            }
-            Ok(())
-        }
-        Ok(out) => {
-            if let Some(marker) = power_refused_marker() {
-                let _ = std::fs::write(marker, "");
-            }
-            anyhow::bail!(
-                "The scheduler refused the power-settings update: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            )
-        }
-        Err(e) => {
-            if let Some(marker) = power_refused_marker() {
-                let _ = std::fs::write(marker, "");
-            }
-            Err(e).context("Failed to execute schtasks")
-        }
+    let output = output.context("Failed to execute schtasks")?;
+    if !output.status.success() {
+        anyhow::bail!(
+            "The scheduler refused the updated task definition: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
     }
+    Ok(())
 }
 
-/// True when the installed task still carries the power gates and this machine has not
-/// already refused the re-registration that lifts them. `ensure_daemon` uses this to
-/// fix tasks registered by versions that did not know the defaults were hostile to
-/// laptops — which is every version before the one that added this.
-pub fn wants_power_upgrade() -> bool {
-    if power_refused_marker().is_some_and(|m| m.exists()) {
-        return false;
+/// Update the registered task where it has drifted, keeping everything dev-prune does not
+/// own, and return what changed. Never creates a task.
+///
+/// Export, patch, re-import rather than `schtasks /Create` flags: the flags would move
+/// the task's time of day to "now" and cannot express the description, the working
+/// directory or the power settings at all.
+pub fn apply_registration(interval_days: u64, start_time: Option<&str>) -> Result<Vec<String>> {
+    let Some(xml) = task_xml() else {
+        return Ok(Vec::new());
+    };
+    let Some((patched, changes)) = pending_update(&xml, interval_days, start_time) else {
+        clear_refusal();
+        return Ok(Vec::new());
+    };
+    if refused_before(&changes) {
+        return Ok(Vec::new());
     }
-    // No readable definition means nothing to patch — and never a reason to guess.
-    task_xml().is_some_and(|xml| patch_power_settings_xml(&xml).is_some())
+    import_task_xml(&patched).inspect_err(|_| record_refusal(&changes))?;
+    // Read it back: a value the scheduler quietly rewrote would otherwise be "repaired"
+    // again on every command from now on.
+    match task_xml().and_then(|now| pending_update(&now, interval_days, start_time)) {
+        Some((_, left)) => {
+            record_refusal(&left);
+            scheduler_log::event(&format!(
+                "scheduler: Task Scheduler did not keep: {}",
+                left.join("; ")
+            ));
+        }
+        None => clear_refusal(),
+    }
+    Ok(changes)
+}
+
+/// How the registered task differs from what it should be, if it does.
+pub fn registration_drift(interval_days: u64) -> Option<Drift> {
+    let (_, changes) = pending_update(&task_xml()?, interval_days, None)?;
+    let refused = refused_before(&changes);
+    Some(Drift { changes, refused })
+}
+
+/// The registered task in one line.
+pub fn describe_registration() -> Option<String> {
+    Some(describe_task(&task_xml()?))
+}
+
+fn describe_task(xml: &str) -> String {
+    let every = registered_interval(xml).map_or_else(
+        || "on a custom schedule".to_string(),
+        |days| format!("every {days} day(s)"),
+    );
+    let at = registered_start_time(xml).map_or_else(String::new, |time| format!(" at {time}"));
+    let runs = parse_registered_command(xml).map_or_else(
+        || "an unreadable program".to_string(),
+        |program| program.display().to_string(),
+    );
+    format!("{every}{at}, runs {runs}")
+}
+
+/// Finish a fresh `schtasks /Create` registration: description, working directory, power
+/// settings, and the start time the previous task had. The task already works without
+/// them, so a refusal is logged and left for `devp doctor`, never fatal.
+fn complete_registration(interval_days: u64, start_time: Option<&str>) {
+    // Registering again is how someone asks for a refused update to be retried.
+    clear_refusal();
+    if let Err(e) = apply_registration(interval_days, start_time) {
+        scheduler_log::event(&format!(
+            "scheduler: registered, but its settings could not be completed: {e:#}"
+        ));
+    }
 }
 
 /// The windowless twin's path, beside the binary the scheduler would otherwise run.
@@ -386,6 +725,10 @@ pub fn refresh_windowless_twin() {
 /// 3. The console binary as a plain interactive task — visible, but functional.
 pub fn install(interval_days: u64) -> Result<()> {
     let exe_path = get_exe_path();
+    // `/Create` stamps the task with the current time, so read the one the user has
+    // before it is replaced.
+    let start_time = task_xml().and_then(|xml| registered_start_time(&xml));
+    let start_time = start_time.as_deref();
 
     // Every path out of this function ends by either writing the refusal marker or
     // clearing it, so start from neither.
@@ -403,9 +746,7 @@ pub fn install(interval_days: u64) -> Result<()> {
             if let Some(marker) = windowless_refused_marker() {
                 let _ = std::fs::remove_file(marker);
             }
-            // Registration worked; the gates are a should-fix, not a must. A refusal
-            // here is remembered and reported by the next setup pass, never fatal.
-            let _ = apply_power_settings();
+            complete_registration(interval_days, start_time);
             return Ok(());
         }
     }
@@ -422,7 +763,7 @@ pub fn install(interval_days: u64) -> Result<()> {
             if let Some(marker) = windowless_refused_marker() {
                 let _ = std::fs::write(marker, "");
             }
-            let _ = apply_power_settings();
+            complete_registration(interval_days, start_time);
             return Ok(());
         }
     }
@@ -437,7 +778,7 @@ pub fn install(interval_days: u64) -> Result<()> {
         .context("Failed to execute schtasks")?;
 
     if output.status.success() {
-        let _ = apply_power_settings();
+        complete_registration(interval_days, start_time);
         Ok(())
     } else {
         anyhow::bail!(
@@ -551,15 +892,8 @@ fn parse_registered_command(xml: &str) -> Option<std::path::PathBuf> {
         return None;
     }
     // `&` is the only one of the five predefined entities that can appear in a Windows
-    // path, but decoding all of them costs nothing and `&amp;` must come last or it would
-    // re-expand the ampersands the others just produced.
-    let unescaped = command
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&amp;", "&");
-    Some(std::path::PathBuf::from(unescaped))
+    // path, but decoding all of them costs nothing.
+    Some(std::path::PathBuf::from(unescape_xml(command)))
 }
 
 /// The registered task's definition, if the task exists and can be read.
@@ -1024,8 +1358,8 @@ mod tests {
 
     #[test]
     fn the_encoder_round_trips_through_the_decoder() {
-        // What `apply_power_settings` writes must be exactly what a later
-        // `task_xml()` reads back, BOM included.
+        // What `import_task_xml` writes must be exactly what a later `task_xml()`
+        // reads back, BOM included.
         let bytes = encode_schtasks_xml(GATED_TASK_XML);
         assert!(bytes.starts_with(&[0xFF, 0xFE]));
         assert_eq!(decode_schtasks_xml(&bytes), GATED_TASK_XML);
@@ -1040,6 +1374,134 @@ mod tests {
             registered
                 .file_name()
                 .is_some_and(|n| n.eq_ignore_ascii_case(WINDOWS_WINDOWLESS_BIN))
+        );
+    }
+
+    const DEVPW: &str = r"C:\Users\a\AppData\Roaming\dev-prune\bin\devpw.exe";
+
+    fn wanted(interval_days: u64) -> Wanted<'static> {
+        Wanted {
+            interval_days,
+            program: None,
+            start_time: None,
+        }
+    }
+
+    #[test]
+    fn a_bare_registration_is_completed_and_then_left_alone() {
+        let (patched, changes) = patch_task_xml(GATED_TASK_XML, &wanted(2)).unwrap();
+        assert_eq!(
+            child_text(&patched, "RegistrationInfo", "Description").as_deref(),
+            Some(constants::SCHEDULER_DESCRIPTION)
+        );
+        assert_eq!(
+            child_text(&patched, "RegistrationInfo", "Author").as_deref(),
+            Some(constants::SCHEDULER_AUTHOR)
+        );
+        assert_eq!(
+            child_text(&patched, "Exec", "WorkingDirectory").as_deref(),
+            Some(r"C:\Users\a\AppData\Roaming\dev-prune\bin")
+        );
+        assert!(patched.contains("<StartWhenAvailable>true</StartWhenAvailable>"));
+        assert!(!patched.contains(">true</DisallowStartIfOnBatteries>"));
+        // The schema wants `Exec` in this order and refuses the import otherwise.
+        let at = |tag: &str| patched.find(tag).unwrap();
+        assert!(at("<Command>") < at("<Arguments>"));
+        assert!(at("<Arguments>") < at("<WorkingDirectory>"));
+        assert!(at("<WorkingDirectory>") < at("</Exec>"));
+        // Not ours to change.
+        assert!(patched.contains("<LogonType>InteractiveToken</LogonType>"));
+        assert!(patched.contains("<StartBoundary>2026-08-22T09:44:00</StartBoundary>"));
+        assert!(
+            !changes.iter().any(|c| c.starts_with("interval")),
+            "{changes:?}"
+        );
+        // Anything else would re-register the task on every settled setup pass.
+        assert_eq!(patch_task_xml(&patched, &wanted(2)), None);
+    }
+
+    #[test]
+    fn a_changed_interval_rewrites_the_trigger_and_keeps_the_start_time() {
+        let (complete, _) = patch_task_xml(GATED_TASK_XML, &wanted(2)).unwrap();
+        let (patched, changes) = patch_task_xml(&complete, &wanted(1)).unwrap();
+        assert_eq!(changes, ["interval every 2 day(s) -> every 1 day(s)"]);
+        assert_eq!(registered_interval(&patched), Some(1));
+        assert_eq!(registered_start_time(&patched).as_deref(), Some("09:44:00"));
+    }
+
+    #[test]
+    fn a_reinstall_gets_the_previous_start_time_back_on_the_new_date() {
+        let (patched, changes) = patch_task_xml(
+            GATED_TASK_XML,
+            &Wanted {
+                start_time: Some("21:30:00"),
+                ..wanted(2)
+            },
+        )
+        .unwrap();
+        assert!(patched.contains("<StartBoundary>2026-08-22T21:30:00</StartBoundary>"));
+        assert!(changes.contains(&"start time 09:44:00 -> 21:30:00".to_string()));
+    }
+
+    #[test]
+    fn existing_details_are_replaced_in_place_and_reported_with_the_old_value() {
+        let xml = GATED_TASK_XML.replace(
+            "<Principals>",
+            "<RegistrationInfo>\n    <Author>PC\\someone</Author>\n    <Description />\n    \
+             <URI>\\DevPrune</URI>\n  </RegistrationInfo>\n  <Principals>",
+        );
+        let (patched, changes) = patch_task_xml(&xml, &wanted(2)).unwrap();
+        assert_eq!(patched.matches("<Author>").count(), 1);
+        assert_eq!(patched.matches("<Description>").count(), 1);
+        assert!(patched.contains(r"<URI>\DevPrune</URI>"));
+        assert!(changes.contains(&r"author PC\someone -> dev-prune".to_string()));
+        assert_eq!(patch_task_xml(&patched, &wanted(2)), None);
+    }
+
+    #[test]
+    fn a_task_pointing_elsewhere_is_moved_to_the_wanted_binary() {
+        let program = PathBuf::from(r"D:\tools & things\devpw.exe");
+        let target = Wanted {
+            program: Some(&program),
+            ..wanted(2)
+        };
+        let (patched, changes) = patch_task_xml(GATED_TASK_XML, &target).unwrap();
+        assert_eq!(parse_registered_command(&patched), Some(program.clone()));
+        assert!(patched.contains("tools &amp; things"));
+        assert_eq!(
+            child_text(&patched, "Exec", "WorkingDirectory").as_deref(),
+            Some(r"D:\tools & things")
+        );
+        assert!(
+            changes.contains(&format!("program {DEVPW} -> {}", program.display())),
+            "{changes:?}"
+        );
+        assert_eq!(patch_task_xml(&patched, &target), None);
+    }
+
+    #[test]
+    fn the_wanted_binary_is_the_managed_copy_of_the_same_flavour() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let managed = tmp.path().join("dev-prune.exe");
+        let elsewhere = Path::new(r"C:\old\devpw.exe");
+        // Nothing managed yet: leave the working task where it is.
+        assert_eq!(managed_counterpart(elsewhere, &managed), None);
+        std::fs::write(&managed, "x").unwrap();
+        assert_eq!(managed_counterpart(elsewhere, &managed), None);
+        assert_eq!(
+            managed_counterpart(Path::new(r"C:\old\dev-prune.exe"), &managed),
+            Some(managed.clone())
+        );
+        let twin = tmp.path().join(WINDOWS_WINDOWLESS_BIN);
+        std::fs::write(&twin, "x").unwrap();
+        assert_eq!(managed_counterpart(elsewhere, &managed), Some(twin));
+    }
+
+    #[test]
+    fn a_registration_is_described_in_one_line() {
+        assert_eq!(
+            describe_task(GATED_TASK_XML),
+            format!("every 2 day(s) at 09:44:00, runs {DEVPW}")
         );
     }
 }

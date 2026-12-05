@@ -16,8 +16,32 @@ pub fn run_status() -> Result<()> {
     output::print_header("dev-prune daemon status");
     let status = daemon::daemon_status()?;
     output::print_info(&format!("Status: {status}"));
+    if matches!(status, daemon::DaemonStatus::Installed) {
+        print_registration();
+    }
     print_last_pass();
     Ok(())
+}
+
+/// What is registered, and whether it still matches the settings.
+fn print_registration() {
+    if let Some(entry) = daemon::describe_registration() {
+        output::print_info(&format!("Registered: {entry}"));
+    }
+    let interval = crate::config::Registry::load()
+        .map(|r| r.settings.check_interval_days)
+        .unwrap_or(constants::DEFAULT_CHECK_INTERVAL_DAYS);
+    if let Some(drift) = daemon::registration_drift(interval) {
+        let fix = if drift.refused {
+            "devp daemon install"
+        } else {
+            "devp doctor --fix"
+        };
+        output::print_warning(&format!(
+            "Out of date ({}). `{fix}` updates it.",
+            drift.changes.join("; ")
+        ));
+    }
 }
 
 /// What the scheduler last did, and where the full record is.
