@@ -22,8 +22,8 @@ use ratatui::widgets::*;
 use crate::constants;
 use crate::engine::{RepoStatusEntry, SkipReason};
 use crate::output::format_bytes;
-use crate::tui::Tui;
 use crate::tui::status_columns::{self as columns, Column};
+use crate::tui::{Tui, row_position, vertical_scrollbar};
 
 /// Mode the status view is in.
 enum ViewMode {
@@ -1517,11 +1517,9 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut StatusApp) {
     let first = app.table_state.offset();
     let overflowing = total > visible && visible > 0;
     if overflowing {
-        let last = (first + visible).min(total);
-        let end = if last == total { " (end)" } else { "" };
         block = block.title_bottom(
             Line::styled(
-                format!(" rows {}-{last} of {total}{end} ", first + 1),
+                row_position(first, visible, total),
                 Style::default().fg(Color::Cyan),
             )
             .right_aligned(),
@@ -1561,25 +1559,6 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut StatusApp) {
             &mut state,
         );
     }
-}
-
-/// A scrollbar down the right edge of `area`. Its thumb touches the bottom arrow when
-/// `offset` reaches `max_offset`, which is how the end of a list shows.
-fn vertical_scrollbar(
-    frame: &mut Frame,
-    area: Rect,
-    offset: usize,
-    max_offset: usize,
-    visible: usize,
-) {
-    let mut state = ScrollbarState::new(max_offset + 1)
-        .position(offset)
-        .viewport_content_length(visible);
-    frame.render_stateful_widget(
-        Scrollbar::new(ScrollbarOrientation::VerticalRight),
-        area,
-        &mut state,
-    );
 }
 
 /// A `width` by `height` rectangle in the middle of `area`, shrunk to fit it.

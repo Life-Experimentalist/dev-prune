@@ -16,7 +16,7 @@ use ratatui::widgets::*;
 
 use crate::engine::PruneResult;
 use crate::output;
-use crate::tui::Tui;
+use crate::tui::{Tui, row_position, vertical_scrollbar};
 
 /// Candidate item for the selection list.
 #[derive(Debug, Clone)]
@@ -155,7 +155,7 @@ fn render_ui(frame: &mut Frame, items: &[SelectableCandidate], list_state: &mut 
         .constraints([
             Constraint::Length(3), // Header banner
             Constraint::Min(5),    // Interactive candidate list
-            Constraint::Length(4), // Footer & space calculation summary
+            Constraint::Length(5), // Footer & space calculation summary
         ])
         .split(frame.area());
 
@@ -247,13 +247,11 @@ fn render_ui(frame: &mut Frame, items: &[SelectableCandidate], list_state: &mut 
         })
         .collect();
 
+    let frame_block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::DarkGray));
+    let inner = frame_block.inner(chunks[1]);
     let list = List::new(list_items)
-        .block(
-            Block::default()
-                .title(" Prune Candidates ")
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::DarkGray)),
-        )
         .highlight_style(
             Style::default()
                 .bg(Color::Rgb(30, 40, 60))
@@ -261,7 +259,32 @@ fn render_ui(frame: &mut Frame, items: &[SelectableCandidate], list_state: &mut 
         )
         .highlight_symbol("▶ ");
 
-    frame.render_stateful_widget(list, chunks[1], list_state);
+    frame.render_stateful_widget(list, inner, list_state);
+
+    // The border goes on afterwards, because its title says where the list ended up.
+    let visible = usize::from(inner.height);
+    let first = list_state.offset();
+    let overflowing = items.len() > visible && visible > 0;
+    let mut block = frame_block.title(" Prune Candidates ");
+    if overflowing {
+        block = block.title_bottom(
+            Line::styled(
+                row_position(first, visible, items.len()),
+                Style::default().fg(Color::Cyan),
+            )
+            .right_aligned(),
+        );
+    }
+    frame.render_widget(block, chunks[1]);
+    if overflowing {
+        let rail = Rect {
+            x: chunks[1].x,
+            y: inner.y,
+            width: chunks[1].width,
+            height: inner.height,
+        };
+        vertical_scrollbar(frame, rail, first, items.len() - visible, visible);
+    }
 
     // 3. Footer summary
     let selected_count = items.iter().filter(|i| i.selected).count();
@@ -292,10 +315,16 @@ fn render_ui(frame: &mut Frame, items: &[SelectableCandidate], list_state: &mut 
         ]),
         Line::from(vec![
             Span::styled("Controls: ", Style::default().fg(Color::DarkGray)),
-            Span::styled("[↑/↓/k/j]", Style::default().fg(Color::Cyan)),
-            Span::raw(" Navigate  "),
-            Span::styled("[PgUp/PgDn/g/G]", Style::default().fg(Color::Cyan)),
-            Span::raw(" Jump  "),
+            Span::styled("[↑↓ j k]", Style::default().fg(Color::Cyan)),
+            Span::raw(" Move  "),
+            Span::styled("[PgUp PgDn]", Style::default().fg(Color::Cyan)),
+            Span::raw(" Page  "),
+            Span::styled("[Home End g G]", Style::default().fg(Color::Cyan)),
+            Span::raw(" Top/bottom"),
+        ]),
+        // Two lines, because one ran off the edge before it reached the way out.
+        Line::from(vec![
+            Span::raw("          "),
             Span::styled("[Space]", Style::default().fg(Color::Cyan)),
             Span::raw(" Toggle  "),
             Span::styled("[a]", Style::default().fg(Color::Cyan)),
@@ -324,6 +353,53 @@ fn render_ui(frame: &mut Frame, items: &[SelectableCandidate], list_state: &mut 
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    fn candidate(n: usize) -> SelectableCandidate {
+        SelectableCandidate {
+            candidate: PruneResult {
+                repo_path: PathBuf::from(format!("/code/r{n}")),
+                adapter_name: "npm".to_string(),
+                bloat_dir: "node_modules".to_string(),
+                size_freed: 1024,
+                shared_bytes: 0,
+                runtime: None,
+                status: crate::engine::PruneStatus::SkippedDryRun,
+            },
+            selected: true,
+        }
+    }
+
+    fn screen(items: &[SelectableCandidate], list: &mut ListState) -> String {
+        let backend = ratatui::backend::TestBackend::new(100, 16);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| render_ui(frame, items, list))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..16)
+            .map(|y| {
+                (0..100)
+                    .map(|x| buffer[(x, y)].symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn a_long_list_says_where_it_is_and_every_key_fits() {
+        let items: Vec<_> = (0..30).map(candidate).collect();
+        let mut list = ListState::default();
+        list.select(Some(0));
+        let top = screen(&items, &mut list);
+        assert!(top.contains("rows 1-"), "{top}");
+        assert!(!top.contains("(end)"), "{top}");
+        assert!(top.contains("[q/Esc/Ctrl-C] Cancel"), "{top}");
+
+        list.select(Some(29));
+        let bottom = screen(&items, &mut list);
+        assert!(bottom.contains("of 30 (end)"), "{bottom}");
+    }
 
     #[test]
     fn test_selectable_candidate_struct() {
