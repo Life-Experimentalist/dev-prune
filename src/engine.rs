@@ -1583,6 +1583,8 @@ pub enum SkipReason {
     PathMissing,
     /// `.devprune.json` exists but does not parse, so nothing about this repo is known.
     ConfigError(String),
+    /// Git refuses to read the repository because another account owns the directory.
+    UntrustedOwner,
 }
 
 impl std::fmt::Display for SkipReason {
@@ -1594,6 +1596,7 @@ impl std::fmt::Display for SkipReason {
             SkipReason::NoBloat => write!(f, "No bloat found"),
             SkipReason::PathMissing => write!(f, "Path missing"),
             SkipReason::ConfigError(_) => write!(f, "Unreadable .devprune.json"),
+            SkipReason::UntrustedOwner => write!(f, "Blocked by Git (owner)"),
         }
     }
 }
@@ -1705,7 +1708,26 @@ fn status_for_repo(registry: &Registry, path: &Path, reg_entry: &RepoEntry) -> R
     // they used to be computed separately, from different rules, so a repo with
     // uncommitted edits was correctly held back as "Active" while the column next
     // to it showed the last *commit*, months earlier.
-    let activity = git::get_last_activity(path).ok().flatten();
+    let activity = match git::get_last_activity(path) {
+        Ok(activity) => activity,
+        // A refusal is not an empty history. Read as one, it made the repository look
+        // idle and listed it as a candidate that `devp run` then declined to touch.
+        Err(e) if is_ownership_refusal(&e) => {
+            return RepoStatusEntry {
+                path: path.to_path_buf(),
+                entry: reg_entry.clone(),
+                reason: SkipReason::UntrustedOwner,
+                adapters: Vec::new(),
+                bloat_dirs: Vec::new(),
+                reclaimable_by_adapter: Vec::new(),
+                reclaimable_bytes: 0,
+                last_activity: None,
+                idle_days,
+                tools: crate::tools::scan(path),
+            };
+        }
+        Err(_) => None,
+    };
     let activity_time = to_utc(activity);
     let is_idle = git::is_idle_at(activity, idle_days);
 
@@ -1775,6 +1797,12 @@ fn status_for_repo(registry: &Registry, path: &Path, reg_entry: &RepoEntry) -> R
         idle_days: lowest_unmet_window.unwrap_or(idle_days),
         tools: crate::tools::scan(path),
     }
+}
+
+fn is_ownership_refusal(error: &anyhow::Error) -> bool {
+    format!("{error:#}")
+        .to_lowercase()
+        .contains(constants::GIT_DUBIOUS_OWNERSHIP)
 }
 
 /// How many threads the status scan should use for `total` repositories.

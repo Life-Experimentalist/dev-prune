@@ -110,7 +110,7 @@ impl Filter {
             Filter::WithBloat => repo.reclaimable_bytes > 0,
             Filter::Problems => matches!(
                 repo.reason,
-                SkipReason::PathMissing | SkipReason::ConfigError(_)
+                SkipReason::PathMissing | SkipReason::ConfigError(_) | SkipReason::UntrustedOwner
             ),
         }
     }
@@ -222,6 +222,9 @@ fn refusal(repo: &RepoStatusEntry) -> Option<String> {
             Some("path is missing — `devp unlink --missing` clears it".to_string())
         }
         SkipReason::ConfigError(e) => Some(format!("config error: {e}")),
+        SkipReason::UntrustedOwner => {
+            Some("Git refuses this folder's owner. Run `devp trust --fix-ownership`.".to_string())
+        }
     }
 }
 
@@ -964,7 +967,7 @@ fn reason_color(reason: &SkipReason) -> Color {
         SkipReason::Ignored | SkipReason::NoBloat => Color::DarkGray,
         SkipReason::PathMissing => Color::Red,
         // Actionable rather than broken: the repo is fine, its config file is not.
-        SkipReason::ConfigError(_) => Color::Yellow,
+        SkipReason::ConfigError(_) | SkipReason::UntrustedOwner => Color::Yellow,
     }
 }
 
@@ -1939,7 +1942,9 @@ pub fn render_status_plain(repos: &[RepoStatusEntry]) {
                 Colorize::dimmed(reason_cell.as_str()).to_string()
             }
             SkipReason::PathMissing => Colorize::red(reason_cell.as_str()).to_string(),
-            SkipReason::ConfigError(_) => Colorize::yellow(reason_cell.as_str()).to_string(),
+            SkipReason::ConfigError(_) | SkipReason::UntrustedOwner => {
+                Colorize::yellow(reason_cell.as_str()).to_string()
+            }
         };
         // Green, not bold green: this figure repeats on every row, and bolding all of
         // them means none of them stands out. The bold copy is the grand total below.

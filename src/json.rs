@@ -272,6 +272,7 @@ fn reason_tag(reason: &SkipReason) -> &'static str {
         SkipReason::NoBloat => "no_bloat",
         SkipReason::PathMissing => "path_missing",
         SkipReason::ConfigError(_) => "config_error",
+        SkipReason::UntrustedOwner => "untrusted_owner",
     }
 }
 
@@ -1154,6 +1155,7 @@ mod tests {
             SkipReason::NoBloat,
             SkipReason::PathMissing,
             SkipReason::ConfigError("x".into()),
+            SkipReason::UntrustedOwner,
         ];
         let mut tags: Vec<&str> = all.iter().map(reason_tag).collect();
         let count = tags.len();

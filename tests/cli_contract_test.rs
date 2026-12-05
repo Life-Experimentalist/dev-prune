@@ -246,6 +246,29 @@ fn piped_output_carries_no_waiting_animation() {
 }
 
 #[test]
+fn status_says_when_git_refuses_the_owner_instead_of_offering_a_prune() {
+    let tmp = TempDir::new().unwrap();
+    let (config, _repo) = fixture(&tmp);
+    let empty = tmp.path().join("gitconfig");
+    write(&empty, "");
+
+    // Git's own test switch for "somebody else owns this directory", with the
+    // developer's configuration out of reach so no `safe.directory` can excuse it.
+    let out = devp(&config)
+        .args(["status", "--json"])
+        .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+        .env("GIT_CONFIG_GLOBAL", &empty)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+
+    let doc = parse_json(&out);
+    let repo = &doc["repositories"][0];
+    assert_eq!(repo["state"], "untrusted_owner", "{doc}");
+    assert_eq!(repo["reclaimable_bytes"], 0, "{doc}");
+}
+
+#[test]
 fn run_json_reports_every_candidate_with_a_stable_status_tag() {
     let tmp = TempDir::new().unwrap();
     let (config, _repo) = fixture(&tmp);
