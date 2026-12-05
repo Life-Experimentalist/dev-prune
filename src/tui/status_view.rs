@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -21,6 +21,7 @@ use ratatui::widgets::*;
 
 use crate::constants;
 use crate::engine::{RepoStatusEntry, SkipReason};
+use crate::inspect::{self, HISTOGRAM_WEEKS, RepoDetail};
 use crate::output::format_bytes;
 use crate::tui::status_columns::{self as columns, Column};
 use crate::tui::{Tui, row_position, vertical_scrollbar};
@@ -172,32 +173,16 @@ struct StatusApp<'a> {
     /// What the inspector shows beyond the status scan, per index into `repos`. Filled
     /// lazily by a worker thread, because a commit histogram and a walk of every bloat
     /// directory cost far too much to collect for eighty repositories up front.
-    details: HashMap<usize, InspectorDetail>,
+    details: HashMap<usize, RepoDetail>,
     /// The repository whose details a worker is collecting now. One at a time: holding
     /// the arrow key down the list would otherwise start a disk walk per row passed.
     inflight: Option<usize>,
-    detail_tx: mpsc::Sender<(usize, InspectorDetail)>,
-    detail_rx: mpsc::Receiver<(usize, InspectorDetail)>,
+    detail_tx: mpsc::Sender<(usize, RepoDetail)>,
+    detail_rx: mpsc::Receiver<(usize, RepoDetail)>,
     /// A pending `i`: the repository and whether the keypress would ignore it (`true`) or
     /// stop ignoring it. `i` changes what every later pass is allowed to delete, and it
     /// sits one key away from `j` and `k`, so it waits for a `y`.
     pending_ignore: Option<(usize, bool)>,
-}
-
-/// How many weeks of commits the inspector's histogram covers: half a year shows whether
-/// a repository was abandoned or is just quiet this month.
-const HISTOGRAM_WEEKS: usize = 26;
-
-/// How many of the largest entries inside the bloat directories the inspector lists.
-const LARGEST_ENTRIES: usize = 5;
-
-/// The inspector's figures that the status scan does not collect.
-struct InspectorDetail {
-    /// Commits per week, oldest first. `None` when git would not read the history.
-    weekly_commits: Option<Vec<u32>>,
-    /// The largest top-level entries inside the bloat directories, largest first, each
-    /// named `<bloat dir>/<entry>`.
-    largest: Vec<(String, u64)>,
 }
 
 /// Why this repository cannot be checked for pruning, or `None` if it can be.
@@ -499,73 +484,19 @@ impl<'a> StatusApp<'a> {
             return;
         };
         let repo = &self.repos[idx];
-        if self.details.contains_key(&idx) || matches!(repo.reason, SkipReason::PathMissing) {
+        if self.details.contains_key(&idx) || !inspect::is_readable(repo) {
             return;
         }
-        let path = repo.path.clone();
-        let dirs: Vec<(String, PathBuf)> = repo
-            .bloat_dirs
-            .iter()
-            .map(|b| (b.name.clone(), b.path.clone()))
-            .collect();
+        let repo = repo.clone();
         let tx = self.detail_tx.clone();
         self.inflight = Some(idx);
         std::thread::spawn(move || {
-            let detail = InspectorDetail {
-                weekly_commits: weekly_commits(&path),
-                largest: largest_entries(&dirs, LARGEST_ENTRIES),
-            };
+            let detail = inspect::detail(&repo);
             // The receiver is gone once the user quits or the view reloads; the
             // answer is simply no longer wanted.
             let _ = tx.send((idx, detail));
         });
     }
-}
-
-/// Commits per week over the last [`HISTOGRAM_WEEKS`] weeks, oldest first, or `None` when
-/// git will not read the repository.
-fn weekly_commits(repo: &Path) -> Option<Vec<u32>> {
-    // A stall gives no histogram rather than a view that waits on it forever.
-    let output = crate::scanner::git::git_output(
-        repo,
-        &[
-            "log",
-            &format!("--since={HISTOGRAM_WEEKS}.weeks"),
-            "--format=%ct",
-        ],
-        crate::scanner::git::stall_ceiling(),
-    )
-    .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let stamps: Vec<i64> = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|l| l.trim().parse().ok())
-        .collect();
-    Some(bucket_by_week(
-        &stamps,
-        chrono::Utc::now().timestamp(),
-        HISTOGRAM_WEEKS,
-    ))
-}
-
-/// Count `stamps` (Unix seconds) into `weeks` week-long buckets ending at `now`, oldest
-/// bucket first. Anything outside the window is dropped, including a commit dated in the
-/// future by a skewed clock.
-fn bucket_by_week(stamps: &[i64], now: i64, weeks: usize) -> Vec<u32> {
-    const WEEK: i64 = 7 * 24 * 60 * 60;
-    let mut buckets = vec![0u32; weeks];
-    for &t in stamps {
-        if t > now {
-            continue;
-        }
-        let age = ((now - t) / WEEK) as usize;
-        if age < weeks {
-            buckets[weeks - 1 - age] += 1;
-        }
-    }
-    buckets
 }
 
 /// One character per bucket, scaled to the busiest one. An empty week is a dot rather
@@ -584,32 +515,6 @@ fn sparkline(counts: &[u32]) -> String {
             }
         })
         .collect()
-}
-
-/// The `n` largest top-level entries across `dirs`, largest first. Top level only: inside
-/// `node_modules` that is one line per package, which is the level a person can act on.
-/// Symlinked entries are not followed, the same as every other size in this tool.
-fn largest_entries(dirs: &[(String, PathBuf)], n: usize) -> Vec<(String, u64)> {
-    let mut entries: Vec<(String, u64)> = Vec::new();
-    for (name, dir) in dirs {
-        let Ok(read) = std::fs::read_dir(dir) else {
-            continue;
-        };
-        for entry in read.flatten() {
-            let size = match entry.file_type() {
-                Ok(t) if t.is_dir() => crate::adapters::dir_size(&entry.path()),
-                Ok(t) if t.is_file() => entry.metadata().map(|m| m.len()).unwrap_or(0),
-                _ => 0,
-            };
-            entries.push((
-                format!("{name}/{}", entry.file_name().to_string_lossy()),
-                size,
-            ));
-        }
-    }
-    entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    entries.truncate(n);
-    entries
 }
 
 /// Split the reclaimable total into what a prune would free *now* and everything.
@@ -1576,6 +1481,14 @@ fn centered(area: Rect, width: u16, height: u16) -> Rect {
     }
 }
 
+/// One `label: value` line of the inspector.
+fn field(label: &str, value: String, color: Color) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(format!(" {label}: "), Style::default().fg(Color::DarkGray)),
+        Span::styled(value, Style::default().fg(color)),
+    ])
+}
+
 /// The highlighted repository in full: what the table's one number per row is made of,
 /// and the history that says whether the repository is abandoned or only quiet. Those
 /// two questions decide whether to prune, and neither fits in a table column.
@@ -1596,9 +1509,10 @@ fn render_inspector(frame: &mut Frame, area: Rect, app: &mut StatusApp) {
         frame.render_widget(empty, area);
         return;
     };
-    // `None` until the worker reports back; a missing path never gets a worker at all.
+    // `None` until the worker reports back; a repository that cannot be read never gets
+    // a worker at all.
     let detail = app.details.get(&idx);
-    let pending = detail.is_none() && !matches!(repo.reason, SkipReason::PathMissing);
+    let pending = detail.is_none() && inspect::is_readable(repo);
 
     let mut lines = Vec::new();
 
@@ -1636,6 +1550,9 @@ fn render_inspector(frame: &mut Frame, area: Rect, app: &mut StatusApp) {
             Style::default().fg(color).add_modifier(Modifier::BOLD),
         ),
     ]));
+    if let Some(why) = inspect::why_not_a_candidate(repo) {
+        lines.push(field("Why", why, Color::White));
+    }
 
     lines.push(Line::from(vec![
         Span::styled(" Idle Threshold: ", Style::default().fg(Color::DarkGray)),
@@ -1674,6 +1591,25 @@ fn render_inspector(frame: &mut Frame, area: Rect, app: &mut StatusApp) {
                     .add_modifier(Modifier::BOLD),
             ),
         ]));
+    }
+
+    lines.push(field(
+        "Added",
+        repo.entry.added_at.format("%Y-%m-%d").to_string(),
+        Color::White,
+    ));
+    if let Some(drive) = inspect::volume_name(repo) {
+        lines.push(field("Drive", drive, Color::White));
+    }
+    if let Some(since) = repo.entry.missing_since {
+        lines.push(field(
+            "Missing Since",
+            since.format("%Y-%m-%d").to_string(),
+            Color::Yellow,
+        ));
+    }
+    if let Some(command) = inspect::restore_command(repo) {
+        lines.push(field("Restore With", command, Color::Cyan));
     }
 
     // Last Activity is one date; this shows whether that date was the tail of steady work
@@ -1716,6 +1652,17 @@ fn render_inspector(frame: &mut Frame, area: Rect, app: &mut StatusApp) {
         Span::styled(" Adapters: ", Style::default().fg(Color::DarkGray)),
         Span::styled(adapters_str, Style::default().fg(Color::Yellow)),
     ]));
+    for (adapter, files) in detail.map(|d| d.lockfiles.as_slice()).unwrap_or_default() {
+        if !files.is_empty() {
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("   {adapter} rebuilds from "),
+                    Style::default().fg(Color::DarkGray),
+                ),
+                Span::styled(files.join(", "), Style::default().fg(Color::White)),
+            ]));
+        }
+    }
 
     lines.push(Line::raw(""));
 
@@ -2282,20 +2229,6 @@ mod tests {
     }
 
     #[test]
-    fn weeks_are_bucketed_oldest_first_and_the_window_is_strict() {
-        const WEEK: i64 = 7 * 24 * 60 * 60;
-        let now = 100 * WEEK;
-        let stamps = [
-            now,            // this week
-            now - 10,       // this week
-            now - WEEK - 1, // last week
-            now - 3 * WEEK, // outside a 3-week window
-            now + 60,       // a skewed clock in the future
-        ];
-        assert_eq!(bucket_by_week(&stamps, now, 3), vec![0, 1, 2]);
-    }
-
-    #[test]
     fn an_empty_week_is_a_dot_and_the_busiest_is_a_full_bar() {
         let line = sparkline(&[0, 1, 8, 4]);
         let chars: Vec<char> = line.chars().collect();
@@ -2304,22 +2237,6 @@ mod tests {
         assert_ne!(chars[1], '·', "one commit must not look like none");
         assert_eq!(chars[2], '█');
         assert_eq!(sparkline(&[0, 0]), "··");
-    }
-
-    #[test]
-    fn largest_entries_are_sorted_labelled_and_truncated() {
-        let dir = tempfile::tempdir().unwrap();
-        let modules = dir.path().join("node_modules");
-        std::fs::create_dir_all(modules.join("big")).unwrap();
-        std::fs::write(modules.join("big").join("a.bin"), vec![0u8; 4096]).unwrap();
-        std::fs::write(modules.join("small.txt"), vec![0u8; 10]).unwrap();
-        std::fs::write(modules.join("mid.txt"), vec![0u8; 100]).unwrap();
-
-        let dirs = vec![("node_modules".to_string(), modules)];
-        let top = largest_entries(&dirs, 2);
-        let names: Vec<&str> = top.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(names, ["node_modules/big", "node_modules/mid.txt"]);
-        assert!(top[0].1 >= 4096);
     }
 
     #[test]
@@ -2482,6 +2399,33 @@ mod tests {
         assert!(!app.details_focused && !app.show_inspector);
         app.press_tab();
         assert!(app.show_inspector);
+    }
+
+    #[test]
+    fn the_inspector_says_why_how_to_get_it_back_and_from_what() {
+        let mut repo = entry("/code/beta", SkipReason::Active, 9_000, 1);
+        repo.entry.last_pruned_at = Some(chrono::Utc::now());
+        repo.entry.volume_id = Some("win:AB12".to_string());
+        repo.entry.volume_label = Some("Work".to_string());
+        let repos = vec![repo];
+        let mut app = StatusApp::new(&repos);
+        app.details.insert(
+            0,
+            RepoDetail {
+                lockfiles: vec![("uv".to_string(), vec!["api/uv.lock".to_string()])],
+                ..RepoDetail::default()
+            },
+        );
+        let shown = screen(&mut app, 220, 60);
+        for expected in [
+            "Why: Last activity was",
+            "Added: ",
+            "Drive: Work (win:AB12)",
+            "Restore With: devp restore",
+            "uv rebuilds from api/uv.lock",
+        ] {
+            assert!(shown.contains(expected), "missing {expected:?}:\n{shown}");
+        }
     }
 
     #[test]

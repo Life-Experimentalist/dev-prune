@@ -217,6 +217,51 @@ fn status_json_is_parseable_and_carries_its_schema_version() {
 }
 
 #[test]
+fn status_json_carries_what_the_inspector_shows() {
+    // An agent answering "why is this one not being pruned, and how do I get it back"
+    // has only this document to go on.
+    let tmp = TempDir::new().unwrap();
+    let (config, _repo) = fixture(&tmp);
+
+    let out = devp(&config).args(["status", "--json"]).output().unwrap();
+    assert!(out.status.success(), "{}", combined(&out));
+    let repo = parse_json(&out)["repositories"][0].clone();
+
+    for key in [
+        "why_not_candidate",
+        "restore_command",
+        "identity",
+        "volume",
+        "missing_since",
+        "lockfiles",
+        "commits_per_week",
+        "largest",
+        "added_at",
+        "bytes_freed",
+        "tools",
+    ] {
+        assert!(repo.get(key).is_some(), "missing {key}: {repo}");
+    }
+    assert_eq!(repo["state"], "active");
+    assert!(repo["why_not_candidate"].as_str().unwrap().contains("days"));
+    assert!(
+        repo["restore_command"]
+            .as_str()
+            .unwrap()
+            .starts_with("devp restore ")
+    );
+    assert_eq!(repo["commits_per_week"].as_array().unwrap().len(), 26);
+    assert!(!repo["largest"].as_array().unwrap().is_empty(), "{repo}");
+    let lockfiles = repo["lockfiles"].as_array().unwrap();
+    assert!(
+        lockfiles
+            .iter()
+            .any(|l| l["adapter"] == "cargo" && l["files"][0] == "cli/Cargo.lock"),
+        "{repo}"
+    );
+}
+
+#[test]
 fn status_json_prints_nothing_but_the_document() {
     let tmp = TempDir::new().unwrap();
     let (config, _repo) = fixture(&tmp);
