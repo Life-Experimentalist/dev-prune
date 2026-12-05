@@ -409,6 +409,20 @@ pub fn status_document(
     doc
 }
 
+/// Add what the last scheduled pass did to the status document.
+///
+/// Absent until a scheduled pass has been recorded, the same rule `top` follows.
+pub fn attach_last_scheduled_pass(doc: &mut Value, report: &crate::scheduler_log::PassReport) {
+    let mut value = serde_json::to_value(report).unwrap_or(Value::Null);
+    if let Some(rows) = value["repositories"].as_array_mut() {
+        for (row, repo) in rows.iter_mut().zip(&report.repositories) {
+            row["path"] = json!(clean_path(&repo.path));
+        }
+    }
+    value["devp_path"] = json!(clean_path(&report.devp_path));
+    doc["last_scheduled_pass"] = value;
+}
+
 /// The document emitted by `devp stats --json`.
 ///
 /// Three different vintages of number live here, and the field names say which is which.

@@ -20,6 +20,7 @@ use crate::engine::{self, AdapterFilter, PruneOptions, PruneResult, PruneStatus}
 use crate::i18n;
 use crate::json;
 use crate::output;
+use crate::scheduler_log::{Journal, Outcome};
 use crate::setup;
 use crate::tui;
 
@@ -87,7 +88,15 @@ pub fn run(args: RunArgs<'_>) -> Result<()> {
     } else {
         crate::lock::Pass::Interactive
     };
-    crate::lock::run_exclusive(pass, args.json, || {
+    // Only the real scheduled pass is journalled: it is the one nobody watches, and a
+    // manual run or a preview must not overwrite what it left behind.
+    let mut journal = if args.daemon && !args.dry_run && args.target_path.is_none() {
+        Journal::scheduled()
+    } else {
+        Journal::off()
+    };
+    let result = crate::lock::run_exclusive(pass, args.json, || {
+        journal.begin();
         // Inside the lock so the stamp is read by the one process allowed to write the
         // file, and before either pass can delete a directory. A dry run deletes nothing
         // and a newer registry is still readable, so only a real pass is refused.
@@ -97,8 +106,81 @@ pub fn run(args: RunArgs<'_>) -> Result<()> {
         if let Some(target_str) = args.target_path {
             return run_targeted(&args, &filter, target_str);
         }
-        run_registry(&args, &filter)
-    })
+        run_registry(&args, &filter, &mut journal)
+    });
+    journal.finish(result.as_ref().err().map(|e| format!("{e:#}")).as_deref());
+    result
+}
+
+/// Put one engine result into the scheduled pass's journal.
+fn journal_result(journal: &mut Journal, registry: &Registry, result: &PruneResult) {
+    let named = |value: &str| (value != "-").then(|| value.to_string());
+    let (outcome, reason) = match &result.status {
+        PruneStatus::Pruned => (
+            Outcome::Pruned,
+            format!("Freed {}.", output::format_bytes(result.size_freed)),
+        ),
+        PruneStatus::SkippedActive => (
+            Outcome::Skipped,
+            format!(
+                "Used too recently: it has to be idle for {} days first.",
+                effective_idle_days(registry, &result.repo_path)
+            ),
+        ),
+        // Overwritten when its turn comes; what is left standing means it never came.
+        PruneStatus::SkippedDryRun => (
+            Outcome::Skipped,
+            "Found, but the pass ended before pruning it.".to_string(),
+        ),
+        PruneStatus::LockfileError(e) => (
+            Outcome::Failed,
+            format!("The lockfile check failed, so nothing was deleted.\n{e}"),
+        ),
+        PruneStatus::ActivityCheckError(e) => match ActivityFailure::classify(e) {
+            ActivityFailure::UntrustedOwner => (
+                Outcome::Failed,
+                "Git refuses this repository because another account owns it. \
+                 `devp doctor` shows the fix."
+                    .to_string(),
+            ),
+            ActivityFailure::NotARepository => (
+                Outcome::Skipped,
+                "The folder is no longer a git repository.".to_string(),
+            ),
+            ActivityFailure::Individual => (
+                Outcome::Failed,
+                format!("Its last activity could not be read.\n{e}"),
+            ),
+        },
+        PruneStatus::DeleteError(e) => (Outcome::Failed, format!("Deleting failed.\n{e}")),
+        PruneStatus::ConfigError(e) => (
+            Outcome::Failed,
+            format!("Its .devprune.json could not be read.\n{e}"),
+        ),
+        other => (Outcome::Skipped, other.to_string()),
+    };
+    journal.decide(
+        &result.repo_path,
+        named(&result.bloat_dir).as_deref(),
+        named(&result.adapter_name).as_deref(),
+        outcome,
+        &reason,
+    );
+}
+
+/// The idle window the engine applies to one repository.
+fn effective_idle_days(registry: &Registry, repo_path: &Path) -> u64 {
+    crate::config::PerRepoConfig::load_with_diagnostics(repo_path)
+        .ok()
+        .flatten()
+        .and_then(|c| c.override_idle_days)
+        .or_else(|| {
+            registry
+                .repositories
+                .get(repo_path)
+                .and_then(|e| e.override_idle_days)
+        })
+        .unwrap_or(registry.settings.idle_days)
 }
 
 /// Refuse a pass that would delete directories when `registry.json` was last written by
@@ -634,7 +716,7 @@ pub(crate) fn print_inactive_groups(inactive: &crate::config::InactiveRepos) {
 }
 
 /// `devp run` — the full pass over every registered repository.
-fn run_registry(args: &RunArgs<'_>, filter: &AdapterFilter) -> Result<()> {
+fn run_registry(args: &RunArgs<'_>, filter: &AdapterFilter, journal: &mut Journal) -> Result<()> {
     if !args.json {
         if args.dry_run {
             output::print_header(i18n::t("run.header.dry"));
@@ -644,6 +726,7 @@ fn run_registry(args: &RunArgs<'_>, filter: &AdapterFilter) -> Result<()> {
     }
 
     let mut registry = Registry::load()?;
+    journal.settings(&registry.settings);
 
     // Auto-heal moved repositories (e.g. moved to Archive) and purge dead ephemeral AI worktrees.
     let healed = registry.heal(chrono::Utc::now());
@@ -659,6 +742,12 @@ fn run_registry(args: &RunArgs<'_>, filter: &AdapterFilter) -> Result<()> {
     let inactive = registry.inactive_repos();
     if !args.json {
         report_inactive_skipped(&inactive);
+    }
+    for (drive, paths) in inactive.by_drive() {
+        for path in paths {
+            let reason = format!("Its drive ({drive}) is not connected.");
+            journal.decide(&path, None, None, Outcome::Skipped, &reason);
+        }
     }
 
     // A repository `git init` created fires no Git hook and so never registered itself.
@@ -803,8 +892,11 @@ fn run_registry(args: &RunArgs<'_>, filter: &AdapterFilter) -> Result<()> {
         // user said not to touch it, so a broken config in there is not this run's
         // problem and must not fail an otherwise clean exit code.
         if is_excepted(&result.repo_path, &except) {
+            let reason = "Left out of this pass with `--except`.";
+            journal.decide(&result.repo_path, None, None, Outcome::Skipped, reason);
             continue;
         }
+        journal_result(journal, &registry, &result);
         match result.status {
             PruneStatus::SkippedDryRun => candidates.push(result),
             // Git's own "not a git repository" from the activity check is the same standing
@@ -852,11 +944,25 @@ fn run_registry(args: &RunArgs<'_>, filter: &AdapterFilter) -> Result<()> {
             // An unreadable config drops the candidate. The engine already refuses such a
             // repository outright, so this cannot fire today; if that ever changes, the
             // unattended pass must not be the code path that guesses.
-            match crate::config::PerRepoConfig::load_with_diagnostics(&c.repo_path) {
-                Ok(Some(cfg)) => !cfg.disable_daemon,
-                Ok(None) => true,
-                Err(_) => false,
+            let (keep, reason) =
+                match crate::config::PerRepoConfig::load_with_diagnostics(&c.repo_path) {
+                    Ok(Some(cfg)) => (
+                        !cfg.disable_daemon,
+                        "Its .devprune.json sets `disable_daemon`.",
+                    ),
+                    Ok(None) => (true, ""),
+                    Err(_) => (false, "Its .devprune.json could not be read."),
+                };
+            if !keep {
+                journal.decide(
+                    &c.repo_path,
+                    Some(&c.bloat_dir),
+                    Some(&c.adapter_name),
+                    Outcome::Skipped,
+                    reason,
+                );
             }
+            keep
         });
         let skipped = before - candidates.len();
         if skipped > 0 && !args.json {
@@ -865,6 +971,27 @@ fn run_registry(args: &RunArgs<'_>, filter: &AdapterFilter) -> Result<()> {
             ));
         }
     }
+
+    // A repository the engine returned nothing for still gets a line: "why was this one
+    // not pruned" has to have an answer for every registered repository.
+    let silent: Vec<std::path::PathBuf> = registry
+        .repositories
+        .keys()
+        .filter(|path| !journal.mentions(path))
+        .cloned()
+        .collect();
+    for path in silent {
+        let reason = if min_size_bytes > 0 {
+            format!(
+                "No dependency directory to prune: none found, or each is under the {} floor.",
+                output::format_bytes(min_size_bytes)
+            )
+        } else {
+            "No dependency directory to prune.".to_string()
+        };
+        journal.decide(&path, None, None, Outcome::Skipped, &reason);
+    }
+    journal.save();
 
     // A dry run stops here in both output modes: sizes are known, nothing was verified.
     if args.dry_run {
@@ -1108,7 +1235,20 @@ fn run_registry(args: &RunArgs<'_>, filter: &AdapterFilter) -> Result<()> {
                     .and_then(|e| e.volume_id.clone()),
             },
         );
+        // A selected directory the engine no longer reports at all.
+        if single_results.iter().all(|r| r.bloat_dir != "-") {
+            for dir in dirs {
+                if !single_results.iter().any(|r| r.bloat_dir == *dir) {
+                    let reason = "It was gone, or no longer qualified, when its turn came.";
+                    journal.decide(repo_path, Some(dir), None, Outcome::Skipped, reason);
+                }
+            }
+        }
         for result in single_results {
+            journal_result(journal, &registry, &result);
+            if matches!(result.status, PruneStatus::Pruned) {
+                journal.freed(result.size_freed);
+            }
             match &result.status {
                 PruneStatus::Pruned => {
                     total_freed += result.size_freed;
@@ -1222,6 +1362,7 @@ fn run_registry(args: &RunArgs<'_>, filter: &AdapterFilter) -> Result<()> {
             crate::history::record(pass_at, trigger, &pruned_dirs);
             let _ = registry.save();
         }
+        journal.save();
     }
 
     crate::history::record(pass_at, trigger, &pruned_dirs);

@@ -1115,3 +1115,50 @@ pub const BIN_NAME_SHORT: &str = "devp";
 pub const INSTALLS_SEARCH_LIMIT_NOTE: &str = "devp looks in every PATH folder and in the folders \
      the install script, cargo, Homebrew, Scoop, WinGet, npm, pnpm, yarn, bun, pip, pipx and \
      uv use. A copy placed by hand in any other folder that is not on PATH cannot be found.";
+
+/// What the scheduler did, in plain lines, in the config directory.
+pub const SCHEDULER_LOG_FILENAME: &str = "scheduler.log";
+/// The log before the current one. One generation is kept.
+pub const SCHEDULER_LOG_ROTATED_FILENAME: &str = "scheduler.log.1";
+/// Where the log rotates. A daily pass over a hundred repositories writes a few tens of
+/// kilobytes, so this holds days of passes without ever mattering on a full disk.
+pub const SCHEDULER_LOG_MAX_BYTES: u64 = 512 * 1024;
+/// The most recent scheduled pass, per repository.
+pub const LAST_SCHEDULED_PASS_FILENAME: &str = "last-scheduled-pass.json";
+/// How much of one failure is kept: the command that failed and the end of its output.
+pub const SCHEDULER_REASON_MAX_CHARS: usize = 2000;
+
+/// What replaces a credential in anything the scheduler writes down.
+pub const REDACTED: &str = "[redacted]";
+/// Authentication schemes whose next word is the credential.
+pub const SECRET_SCHEMES: &[&str] = &["bearer", "basic"];
+pub const SECRET_HEADER: &str = "authorization:";
+/// Setting names whose value is a credential, lowercase.
+pub const SECRET_KEYS: &[&str] = &[
+    "_authtoken",
+    "_auth",
+    "_password",
+    "password",
+    "passwd",
+    "token",
+    "secret",
+    "apikey",
+    "api_key",
+];
+/// How issuers start the tokens they hand out.
+pub const SECRET_PREFIXES: &[&str] = &[
+    "npm_",
+    "ghp_",
+    "gho_",
+    "ghs_",
+    "ghu_",
+    "ghr_",
+    "github_pat_",
+    "glpat-",
+    "pypi-",
+];
+/// How many characters must follow a prefix before it reads as a token: `npm_config_…`
+/// is an environment variable, not a secret.
+pub const SECRET_MIN_BODY: usize = 16;
+/// How many failed repositories `doctor` and `daemon status` name before counting.
+pub const FAILURES_LISTED: usize = 5;

@@ -7,6 +7,7 @@
 
 use anyhow::Result;
 
+use crate::constants;
 use crate::daemon;
 use crate::output;
 
@@ -15,7 +16,29 @@ pub fn run_status() -> Result<()> {
     output::print_header("dev-prune daemon status");
     let status = daemon::daemon_status()?;
     output::print_info(&format!("Status: {status}"));
+    print_last_pass();
     Ok(())
+}
+
+/// What the scheduler last did, and where the full record is.
+fn print_last_pass() {
+    match crate::scheduler_log::last_pass() {
+        Some(report) => {
+            output::print_info(&format!("Last scheduled pass: {}", report.headline()));
+            for line in report.failure_lines(constants::FAILURES_LISTED) {
+                output::print_warning(&line);
+            }
+            output::print_info(
+                "`devp doctor <repository>` says why one repository was not pruned.",
+            );
+        }
+        None => output::print_info("Last scheduled pass: none recorded yet."),
+    }
+    if let Ok(path) = crate::scheduler_log::log_path()
+        && path.exists()
+    {
+        output::print_info(&format!("Scheduler log: {}", output::clean_path(&path)));
+    }
 }
 
 /// Install the daemon.

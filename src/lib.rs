@@ -21,6 +21,7 @@ pub mod parallel;
 pub mod pathenv;
 pub mod receipt;
 pub mod scanner;
+pub mod scheduler_log;
 pub mod setup;
 pub mod spawn;
 pub mod tools;

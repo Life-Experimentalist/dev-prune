@@ -127,9 +127,12 @@ pub fn run(top: Option<usize>, drift: bool, json_output: bool) -> Result<()> {
 
     if json_output {
         let repos = engine::get_full_status(&registry);
-        return crate::json::emit(&crate::json::status_document(
-            &registry, &repos, &inactive, &daemon_st, &hook_st, top,
-        ));
+        let mut doc =
+            crate::json::status_document(&registry, &repos, &inactive, &daemon_st, &hook_st, top);
+        if let Some(report) = crate::scheduler_log::last_pass() {
+            crate::json::attach_last_scheduled_pass(&mut doc, &report);
+        }
+        return crate::json::emit(&doc);
     }
 
     output::print_banner();

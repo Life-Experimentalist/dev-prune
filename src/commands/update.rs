@@ -1026,7 +1026,16 @@ pub fn maybe_auto_update(registry: &Registry) {
     // Announced here rather than at the top of the function, so the line appears on
     // exactly the runs where the pin changed the outcome. A pass with nothing to
     // install stays as silent as it has always been.
+    // This runs at the end of the windowless scheduled pass too, where the log is the
+    // only place any of it can be read.
+    let note = |what: &str| {
+        crate::scheduler_log::event(&format!(
+            "update: v{latest} is available to v{}: {what}",
+            constants::VERSION
+        ));
+    };
     if registry.settings.version_lock {
+        note("not installed, the version is locked");
         println!();
         output::print_info(&locked_notice(Some(latest)));
         return;
@@ -1043,6 +1052,7 @@ pub fn maybe_auto_update(registry: &Registry) {
     // the old version is installed. Those channels own the upgrade, and
     // `notify_if_outdated` has already printed the line naming the right command.
     if channel.replaces_its_directory() {
+        note("left to the package manager that installed this copy");
         return;
     }
 
@@ -1052,6 +1062,7 @@ pub fn maybe_auto_update(registry: &Registry) {
     // file alone; without one, the only writable target *is* the manager's file, and an
     // unattended pass must not desync a tree it has no way to correct.
     if matches!(channel, Channel::Foreign(_)) && managed.is_none() {
+        note("left to the package manager that installed this copy");
         return;
     }
 
@@ -1060,15 +1071,22 @@ pub fn maybe_auto_update(registry: &Registry) {
         "Updating dev-prune v{} -> v{latest} …",
         constants::VERSION
     ));
+    note(&format!("installing over {}", exe.display()));
     match install_directly(latest, &exe, managed.as_deref(), channel) {
         Ok(()) => {
+            note("installed");
             output::print_success(&format!("dev-prune v{latest} installed."));
             report_channel_bookkeeping(channel);
         }
-        Err(e) => output::print_warning(&format!(
-            "Automatic update failed ({e:#}). Run `devp update --install` yourself, or \
-             `devp config set auto_update false` to stop trying."
-        )),
+        Err(e) => {
+            note(&crate::scheduler_log::tidy_reason(&format!(
+                "failed: {e:#}"
+            )));
+            output::print_warning(&format!(
+                "Automatic update failed ({e:#}). Run `devp update --install` yourself, or \
+                 `devp config set auto_update false` to stop trying."
+            ));
+        }
     }
 }
 

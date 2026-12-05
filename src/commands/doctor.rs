@@ -1032,6 +1032,8 @@ fn check_integrations(f: &mut Findings, registry: Option<&Registry>) {
         Err(e) => f.warn("Scheduler", &format!("state unknown ({e})")),
     }
 
+    check_last_scheduled_pass(f);
+
     if let Some(r) = registry {
         f.note(
             "Automatic setup",
@@ -1100,6 +1102,62 @@ fn report_integration_target(
         }
     }
     false
+}
+
+/// What the last scheduled pass did. A warning at most: the pass is history, and a
+/// repository it could not prune is not a broken installation.
+fn check_last_scheduled_pass(f: &mut Findings) {
+    let Some(report) = crate::scheduler_log::last_pass() else {
+        f.note("Last scheduled pass", "none recorded yet");
+        return;
+    };
+    if report.needs_attention() {
+        f.warn("Last scheduled pass", &report.headline());
+    } else {
+        f.ok("Last scheduled pass", &report.headline());
+    }
+    for line in report.failure_lines(constants::FAILURES_LISTED) {
+        f.note("", &line);
+    }
+    if let Ok(path) = crate::scheduler_log::log_path()
+        && path.exists()
+    {
+        f.note("Scheduler log", &output::clean_path(&path));
+    }
+}
+
+/// Why the last scheduled pass did or did not prune this repository.
+fn check_repo_last_pass(f: &mut Findings, key: &Path) {
+    let Some(report) = crate::scheduler_log::last_pass() else {
+        f.note("Last scheduled pass", "none recorded yet");
+        return;
+    };
+    let when = report
+        .started_at
+        .with_timezone(&chrono::Local)
+        .format("%Y-%m-%d %H:%M");
+    let mut said_anything = false;
+    for row in report.about(key) {
+        said_anything = true;
+        let line = format!(
+            "{when}: {}{}. {}",
+            row.outcome.label(),
+            row.directory
+                .as_deref()
+                .map(|d| format!(" [{d}]"))
+                .unwrap_or_default(),
+            row.reason.replace('\n', "\n      ")
+        );
+        if row.outcome == crate::scheduler_log::Outcome::Failed {
+            f.warn("Last scheduled pass", &line);
+        } else {
+            f.note("Last scheduled pass", &line);
+        }
+    }
+    if !said_anything {
+        f.note("Last scheduled pass", &report.headline());
+        f.note("", "that pass recorded nothing about this repository");
+    }
 }
 
 fn check_scheduler_target(f: &mut Findings) {
@@ -1524,6 +1582,9 @@ fn check_repo_basics(f: &mut Findings, path: &Path, registry: &Registry) -> Repo
     }
     if let Some(at) = entry.and_then(|e| e.last_pruned_at) {
         f.note("Last pruned", &at.format("%Y-%m-%d %H:%M UTC").to_string());
+    }
+    if entry.is_some() {
+        check_repo_last_pass(f, &key);
     }
 
     // Read exactly the way the prune pass reads it, refusal to guess included.
