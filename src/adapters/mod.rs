@@ -1524,7 +1524,9 @@ pub fn enforce_two_tier(
         }
         return run_command_with_timeout(program, verify_args, cwd, policy.timeout).map_err(
             |verify_error| {
-                anyhow::anyhow!("{write_error}\nThe read-only check failed as well:\n{verify_error}")
+                anyhow::anyhow!(
+                    "{write_error}\nThe read-only check failed as well:\n{verify_error}"
+                )
             },
         );
     }
@@ -2468,8 +2470,8 @@ mod tests {
     #[test]
     fn a_rewrite_that_timed_out_is_not_retried() {
         let (dir, lockfile) = with_lockfile();
-        let error = enforce_two_tier(&lockfile, STUB, WORKS, WORKS, dir.path(), rewriting(0))
-            .unwrap_err();
+        let error =
+            enforce_two_tier(&lockfile, STUB, WORKS, WORKS, dir.path(), rewriting(0)).unwrap_err();
         assert!(error.is::<CommandTimedOut>(), "{error}");
     }
 }
