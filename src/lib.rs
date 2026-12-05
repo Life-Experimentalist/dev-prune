@@ -693,6 +693,9 @@ pub enum ConfigAction {
         /// Include the recommendations that come with something to know first.
         #[arg(long)]
         with_cautious: bool,
+        /// Switch on a build tool only where a registered repository uses it.
+        #[arg(long)]
+        detected: bool,
     },
     /// Inspect or initialize per-repository config (.devprune.json) for a workspace path.
     #[command(long_about = help::CONFIG_PROJECT_LONG, after_long_help = help::CONFIG_PROJECT_EXAMPLES)]
@@ -1117,9 +1120,10 @@ pub fn run_cli() {
             Some(ConfigAction::Set { key, value }) => commands::config::run_set(&key, &value),
             Some(ConfigAction::Show { update: true }) => commands::config::run_global_update(),
             Some(ConfigAction::Show { update: false }) | None => commands::config::run_show(),
-            Some(ConfigAction::Recommended { with_cautious }) => {
-                commands::config::run_recommended(with_cautious)
-            }
+            Some(ConfigAction::Recommended {
+                with_cautious,
+                detected,
+            }) => commands::config::run_recommended(with_cautious, detected),
             Some(ConfigAction::Project { path, update, team }) => {
                 commands::config::run_path_config(&config::expand_tilde(&path), update, team)
             }

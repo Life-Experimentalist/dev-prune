@@ -1609,7 +1609,10 @@ fn report_orphaned(orphaned: &[PruneResult]) {
 /// pass could not. It skips exactly what the pass skips (disabled entries, missing
 /// paths, the `--except` list, `ignore.devprune.json`, a per-repo `ignore`) and resolves
 /// depth the same way, so a repository the user has opted out never generates a nag.
-fn opt_in_recommendations(registry: &Registry, except: &[String]) -> Vec<(String, usize)> {
+pub(crate) fn opt_in_recommendations(
+    registry: &Registry,
+    except: &[String],
+) -> Vec<(String, usize)> {
     let mut counts: std::collections::BTreeMap<&'static str, usize> =
         std::collections::BTreeMap::new();
     // A path on another disk's letter can exist and be a different project; a repository

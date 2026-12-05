@@ -163,6 +163,10 @@ pub struct Suggestion {
     /// owner's call, because the recommendation is to turn it on and this screen is
     /// where its explanation lives.
     pub cautious: bool,
+    /// A build tool switch that no registered repository needs. It arrives off and the
+    /// accept-everything keys pass over it, so a machine with no game projects does not
+    /// end up with five game engines switched on. Space still turns it on.
+    pub unused: bool,
 }
 
 /// What the user decided.
@@ -214,6 +218,9 @@ pub struct ConfigSession<'a> {
     /// a terminal in the middle of a command somebody typed for another reason, and so
     /// the two times it owes them a reason before it asks for anything.
     pub uninvited: Option<&'a str>,
+    /// Why no build tool switch could be narrowed to what is in use, shown on the
+    /// suggestions screen. `None` when there was something to look at.
+    pub detection_note: Option<&'a str>,
 }
 
 /// The settings list as it is drawn: category headings interleaved with their settings.
@@ -606,7 +613,8 @@ fn declaration_key(state: &mut State<'_>, code: KeyCode) -> Option<Outcome> {
 /// 1.17.0, any of the accept-everything gestures (`a`, Shift+Enter, the held Enter).
 fn preaccept_recommended(state: &mut State<'_>) {
     for i in 0..state.session.suggestions.len() {
-        if !state.session.suggestions[i].cautious {
+        let s = &state.session.suggestions[i];
+        if !s.cautious && !s.unused {
             apply_suggestion(state, i, true);
         }
     }
@@ -667,7 +675,9 @@ fn suggestions_key(state: &mut State<'_>, code: KeyCode) -> Option<Outcome> {
         // tier still arrives switched off, so doing nothing still declines it.
         KeyCode::Char('a') | KeyCode::Char('A') => {
             for i in 0..len {
-                apply_suggestion(state, i, true);
+                if !state.session.suggestions[i].unused {
+                    apply_suggestion(state, i, true);
+                }
             }
         }
         KeyCode::Char('r') | KeyCode::Char('R') => {
@@ -1436,8 +1446,9 @@ fn render_suggestions(frame: &mut Frame, state: &mut State<'_>) {
         state.screen = Screen::Settings;
         return render_settings(frame, state);
     }
+    let note = state.session.detection_note;
     let chunks = Layout::vertical([
-        Constraint::Length(3),
+        Constraint::Length(if note.is_some() { 5 } else { 3 }),
         Constraint::Min(5),
         Constraint::Length(7),
         Constraint::Length(2),
@@ -1447,22 +1458,38 @@ fn render_suggestions(frame: &mut Frame, state: &mut State<'_>) {
     let on = (0..state.session.suggestions.len())
         .filter(|&i| accepted(state, i))
         .count();
-    frame.render_widget(
-        header(
-            "Suggested settings",
-            // Naming the arrow keys here rather than only in the footer: the first
-            // reaction to a list of nine settings is to accept or skip the lot, and
-            // nobody arrows through an unfamiliar list to find out whether anything
-            // appears elsewhere on screen. The panel below is the point of the screen.
-            &format!(
-                "{} of {} accepted \u{2014} press \u{2191}\u{2193} to read what each one does. \
-                 The safe ones start accepted; `r` turns every one of them back off.",
-                on,
-                state.session.suggestions.len()
-            ),
-        ),
-        chunks[0],
-    );
+    let detected = state.session.suggestions.iter().any(|s| s.unused);
+    // Naming the arrow keys here rather than only in the footer: the first reaction to
+    // a list of nine settings is to accept or skip the lot, and nobody arrows through
+    // an unfamiliar list to find out whether anything appears elsewhere on screen. The
+    // panel below is the point of the screen.
+    let subtitle = if detected {
+        format!(
+            "{on} of {} accepted. `a` takes what your repositories use; `r` undoes them.",
+            state.session.suggestions.len()
+        )
+    } else {
+        format!(
+            "{} of {} accepted \u{2014} press \u{2191}\u{2193} to read what each one does. \
+             The safe ones start accepted; `r` turns every one of them back off.",
+            on,
+            state.session.suggestions.len()
+        )
+    };
+    let title = header("Suggested settings", &subtitle);
+    match note {
+        None => frame.render_widget(title, chunks[0]),
+        Some(note) => {
+            let parts =
+                Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).split(chunks[0]);
+            frame.render_widget(title, parts[0]);
+            frame.render_widget(
+                Paragraph::new(Span::styled(note, Style::default().fg(Color::Yellow)))
+                    .wrap(Wrap { trim: true }),
+                parts[1],
+            );
+        }
+    }
 
     let selected = state
         .sugg_list
@@ -1495,7 +1522,7 @@ fn render_suggestions(frame: &mut Frame, state: &mut State<'_>) {
         } else {
             Span::styled("[ ] ", dim())
         };
-        lines.push(Line::from(vec![
+        let mut spans = vec![
             mark,
             Span::styled(
                 crate::output::pad_display(s.label, 28),
@@ -1506,7 +1533,11 @@ fn render_suggestions(frame: &mut Frame, state: &mut State<'_>) {
                 },
             ),
             Span::styled(s.key.to_string(), dim()),
-        ]));
+        ];
+        if s.unused {
+            spans.push(Span::styled("  not used here", dim()));
+        }
+        lines.push(Line::from(spans));
         items.push(ListItem::new(lines));
     }
 
@@ -1552,7 +1583,14 @@ fn render_suggestions(frame: &mut Frame, state: &mut State<'_>) {
         footer(&[
             ("\u{2191}\u{2193}", "read"),
             ("Space", "accept one"),
-            ("a", "accept all suggested"),
+            (
+                "a",
+                if detected {
+                    "accept what you use"
+                } else {
+                    "accept all suggested"
+                },
+            ),
             ("r", "undo"),
             ("Enter", "on to the settings"),
         ]),
@@ -2163,6 +2201,7 @@ mod tests {
             },
             title: "test",
             uninvited: None,
+            detection_note: None,
         }
     }
 
@@ -3006,7 +3045,45 @@ mod tests {
             why: "why",
             value: "true",
             cautious,
+            unused: false,
         }
+    }
+
+    #[test]
+    fn a_switch_nothing_uses_is_passed_over_until_space_asks_for_it() {
+        let adapters: &[&str] = &["npm"];
+        let mut s = session(
+            vec![
+                row("enable_cargo", Control::Toggle, "false"),
+                row("enable_godot", Control::Toggle, "false"),
+            ],
+            adapters,
+        );
+        s.suggestions = vec![
+            suggestion("enable_cargo", false),
+            Suggestion {
+                unused: true,
+                ..suggestion("enable_godot", false)
+            },
+        ];
+        let mut st = state(s);
+        let godot = |st: &State<'_>| row_value(&st.session.rows, "enable_godot");
+
+        preaccept_recommended(&mut st);
+        st.screen = Screen::Suggestions;
+        assert!(suggestions_key(&mut st, KeyCode::Char('a')).is_none());
+        assert_eq!(
+            row_value(&st.session.rows, "enable_cargo").as_deref(),
+            Some("true")
+        );
+        assert_eq!(godot(&st).as_deref(), Some("false"));
+        let shot = screenshot(&mut st, Screen::Suggestions);
+        assert!(shot.contains("not used here"), "{shot}");
+        assert!(shot.contains("accept what you use"), "{shot}");
+
+        st.sugg_list.select(Some(1));
+        assert!(suggestions_key(&mut st, KeyCode::Char(' ')).is_none());
+        assert_eq!(godot(&st).as_deref(), Some("true"));
     }
 
     #[test]

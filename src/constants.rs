@@ -1164,3 +1164,8 @@ pub const STAR_SUGGESTION: &str =
 /// A package manager's caches past this many gibibytes, with no `cache_max_gb` entry over
 /// them, are worth telling somebody about.
 pub const LARGE_UNCAPPED_CACHE_GIB: u64 = 20;
+
+/// Shown on the suggestions screen when detection had no repository to look at.
+pub const NOTHING_TO_DETECT: &str = "No repositories are registered yet, so every build \
+tool is offered. Space unticks any you skip; `devp config recommended --detected` adds \
+back only what your repositories use.";

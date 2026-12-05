@@ -629,6 +629,10 @@ That is worth having and it is worth knowing about first, so it arrives only whe
 you type --with-cautious. Everything printed is also printed by `devp config show`, \
 which lists whatever you have not taken yet.
 
+`--detected` is the narrower version: a build tool is switched on only where a \
+registered repository uses it, and the ones left off are listed with the command that \
+turns each on. It never switches anything off.
+
 Nothing here is irreversible: `devp config set <key> false` puts any of it back, and \
 this command never marks the settings as reviewed — the walkthrough you skipped is \
 still owed to you, and will still open.";
@@ -637,6 +641,7 @@ pub const CONFIG_RECOMMENDED_EXAMPLES: &str = "\
 EXAMPLES:
   devp config recommended                  Everything recommended without a caveat
   devp config recommended --with-cautious  That, plus allow_manifest_rewrite
+  devp config recommended --detected       Only the build tools your repositories use
   devp config show                         What is still outstanding
   devp config set enable_cargo false       Put one back";
 

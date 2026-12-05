@@ -7,6 +7,7 @@
 // for managing global and per-repo workspace settings.
 
 use anyhow::{Result, bail};
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use crate::config::{PerRepoConfig, Registry, Settings};
@@ -1625,6 +1626,20 @@ fn run_wizard_tui(opened: Opened) -> Result<WizardEnd> {
     // to drift from `Settings::default()`, and this one is shown as fact.
     let fresh = Settings::default();
 
+    let anything_to_detect = RECOMMENDED
+        .iter()
+        .any(|r| is_switched_off_adapter(&registry.settings, r.key));
+    let in_use = if anything_to_detect && !registry.repositories.is_empty() {
+        output::print_info("Checking which build tools your registered repositories use...");
+        ecosystems_in_use(&registry)
+    } else {
+        None
+    };
+    let unused = in_use
+        .as_ref()
+        .map(|used| unused_switches(&registry.settings, used))
+        .unwrap_or_default();
+
     // Grouped, not in the order of the table — the view draws a heading wherever the
     // category changes, so the order rows arrive in is the order they are read in.
     let rows: Vec<ConfigRow> = settings_by_category()
@@ -1634,6 +1649,10 @@ fn run_wizard_tui(opened: Opened) -> Result<WizardEnd> {
         })
         .map(|(category, setting)| {
             let value = (setting.get)(&registry.settings);
+            // A switch nothing uses carries no advice, so neither a held Enter nor `a`
+            // can take it.
+            let recommended =
+                recommended_value(setting.key).filter(|_| !unused.contains(setting.key));
             ConfigRow {
                 key: setting.key,
                 category: category.title(),
@@ -1649,7 +1668,7 @@ fn run_wizard_tui(opened: Opened) -> Result<WizardEnd> {
                 },
                 original: value.clone(),
                 default: (setting.get)(&fresh),
-                recommended: recommended_value(setting.key),
+                recommended,
                 cautious: recommendation(setting.key).is_some_and(|r| r.cautious),
                 value,
                 is_new: new_keys.contains(&setting.key),
@@ -1704,7 +1723,7 @@ fn run_wizard_tui(opened: Opened) -> Result<WizardEnd> {
     let outcome = crate::tui::config_view::run(ConfigSession {
         declaration,
         standing: NOTHING_DELETED_YET.to_string(),
-        suggestions: first_run_suggestions(),
+        suggestions: first_run_suggestions(&unused),
         rows,
         adapters: &adapters,
         opt_in_adapters: &opt_in,
@@ -1713,6 +1732,8 @@ fn run_wizard_tui(opened: Opened) -> Result<WizardEnd> {
         validate: &validate,
         title: "dev-prune configuration",
         uninvited: why.as_deref(),
+        detection_note: (anything_to_detect && in_use.is_none())
+            .then_some(crate::constants::NOTHING_TO_DETECT),
     })?;
 
     match outcome {
@@ -1876,6 +1897,46 @@ fn already_taken(rec: &Recommendation, current: &str) -> bool {
     }
 }
 
+/// The opt-in adapter an `enable_*` key switches on, if it is one.
+fn adapter_switch(key: &str) -> Option<&str> {
+    key.strip_prefix("enable_")
+        .filter(|name| crate::adapters::opt_in_adapter_names().contains(name))
+}
+
+/// Whether `key` is a build tool switch that is currently off. Only these can be
+/// narrowed by detection: a switch somebody already turned on is theirs to keep.
+fn is_switched_off_adapter(settings: &Settings, key: &str) -> bool {
+    adapter_switch(key).is_some() && find_setting(key).is_ok_and(|s| (s.get)(settings) == "false")
+}
+
+/// The switched-off opt-in adapters that some registered repository needs.
+///
+/// `None` when there is no repository to look at, which is not the same answer as
+/// "nothing is used".
+fn ecosystems_in_use(registry: &Registry) -> Option<BTreeSet<String>> {
+    let inactive = registry.inactive_repos();
+    let any = registry
+        .repositories
+        .iter()
+        .any(|(path, entry)| entry.enabled && !inactive.contains(path) && path.exists());
+    any.then(|| {
+        crate::commands::run::opt_in_recommendations(registry, &[])
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect()
+    })
+}
+
+/// The recommended build tool switches that are off and that nothing in `in_use` needs.
+fn unused_switches(settings: &Settings, in_use: &BTreeSet<String>) -> BTreeSet<&'static str> {
+    RECOMMENDED
+        .iter()
+        .map(|r| r.key)
+        .filter(|key| is_switched_off_adapter(settings, key))
+        .filter(|key| adapter_switch(key).is_some_and(|name| !in_use.contains(name)))
+        .collect()
+}
+
 /// Which recommendations a machine has not taken yet, in table order.
 fn outstanding(settings: &Settings) -> Vec<&'static Recommendation> {
     RECOMMENDED
@@ -1909,7 +1970,8 @@ fn print_recommendation_summary(settings: &Settings) {
         }
         println!();
         output::print_info(&format!(
-            "`devp config recommended` sets {} {} in one command.",
+            "`devp config recommended` sets {} {} in one command; add `--detected` to \
+             switch on only the build tools your repositories use.",
             safe.len(),
             output::plural(safe.len(), "setting", "settings")
         ));
@@ -1943,7 +2005,7 @@ fn print_recommendation_summary(settings: &Settings) {
 /// It does not mark the settings as reviewed. This is a shortcut past the decision, not
 /// the screen that puts the decision in front of somebody — so a machine configured
 /// this way still gets the walkthrough it is owed.
-pub fn run_recommended(with_cautious: bool) -> Result<()> {
+pub fn run_recommended(with_cautious: bool, detected: bool) -> Result<()> {
     // Before the load, for the reason given in `run_set`.
     let _run_lock = crate::lock::acquire_interactive()?;
     let mut registry = Registry::load()?;
@@ -1954,6 +2016,15 @@ pub fn run_recommended(with_cautious: bool) -> Result<()> {
     let mut applied: Vec<(&'static str, String, &'static str)> = Vec::new();
     let mut already: Vec<&'static Recommendation> = Vec::new();
     let mut held_back: Vec<&'static Recommendation> = Vec::new();
+    let mut left_off: Vec<&'static str> = Vec::new();
+
+    // Looked up before anything is applied: dormancy is judged against the switches as
+    // they were when the command started.
+    let in_use = detected.then(|| ecosystems_in_use(&registry));
+    let unused = match &in_use {
+        Some(used) => unused_switches(&registry.settings, &used.clone().unwrap_or_default()),
+        None => BTreeSet::new(),
+    };
 
     for rec in RECOMMENDED {
         let setting = find_setting(rec.key)?;
@@ -1962,6 +2033,8 @@ pub fn run_recommended(with_cautious: bool) -> Result<()> {
             already.push(rec);
         } else if rec.cautious && !with_cautious {
             held_back.push(rec);
+        } else if unused.contains(rec.key) {
+            left_off.push(rec.key);
         } else {
             (setting.set)(&mut registry.settings, rec.value)?;
             applied.push((rec.key, current, rec.value));
@@ -1994,8 +2067,24 @@ pub fn run_recommended(with_cautious: bool) -> Result<()> {
         );
     }
 
+    if !left_off.is_empty() {
+        output::print_section("Left off: no registered repository needs these");
+        for key in &left_off {
+            println!("    {:<width$}   devp config set {key} true", key);
+        }
+    }
+    if matches!(in_use, Some(None)) {
+        println!();
+        output::print_info(
+            "No repositories are registered, so there was nothing to detect. \
+             `devp scan <dir>` registers them.",
+        );
+    }
+
     println!();
-    if applied.is_empty() {
+    if applied.is_empty() && !left_off.is_empty() {
+        output::print_success("Nothing changed.");
+    } else if applied.is_empty() {
         output::print_success(
             "Nothing changed — everything recommended without a caveat is already set.",
         );
@@ -2009,7 +2098,9 @@ pub fn run_recommended(with_cautious: bool) -> Result<()> {
     Ok(())
 }
 
-fn first_run_suggestions() -> Vec<crate::tui::config_view::Suggestion> {
+fn first_run_suggestions(
+    unused: &BTreeSet<&'static str>,
+) -> Vec<crate::tui::config_view::Suggestion> {
     use crate::tui::config_view::Suggestion;
 
     if reviewed_version().is_some() {
@@ -2027,6 +2118,7 @@ fn first_run_suggestions() -> Vec<crate::tui::config_view::Suggestion> {
                 why: r.why,
                 value: r.value,
                 cautious: r.cautious,
+                unused: unused.contains(r.key),
             })
         })
         .collect()
@@ -2730,6 +2822,20 @@ pub fn run_hook_toggle(path: Option<&str>, action: &str, chain: bool) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_recommended_build_tool_switch_names_an_opt_in_adapter() {
+        // Detection maps the key to an adapter by name, so a rename on either side would
+        // otherwise leave that switch enabled on every machine without anything failing.
+        let switches: BTreeSet<&str> = RECOMMENDED
+            .iter()
+            .filter_map(|r| adapter_switch(r.key))
+            .collect();
+        let adapters: BTreeSet<&str> = crate::adapters::opt_in_adapter_names()
+            .into_iter()
+            .collect();
+        assert_eq!(switches, adapters);
+    }
 
     #[test]
     fn enable_synonyms_all_resolve_to_enable() {
