@@ -601,7 +601,7 @@ const SETTINGS: &[Setting] = &[
         category: Category::Unattended,
         since: "1.0.0",
         kind: Kind::Number,
-        help: "Days between scheduled background passes.",
+        help: "Days between scheduled background passes. Saving it updates the registered schedule.",
         plain: "How often that scheduled cleanup runs.",
         get: |s| s.check_interval_days.to_string(),
         set: |s, v| {
@@ -1289,10 +1289,13 @@ fn save_settings_edits<'a>(edits: impl Iterator<Item = (&'a str, &'a str)>) -> R
     // load comes after it, so what is saved is what the file holds at this moment.
     let _run_lock = crate::lock::acquire_interactive()?;
     let mut fresh = Registry::load()?;
+    let interval = fresh.settings.check_interval_days;
     for (key, value) in edits {
         (find_setting(key)?.set)(&mut fresh.settings, value)?;
     }
-    fresh.save()
+    fresh.save()?;
+    crate::setup::reschedule_if_interval_changed(interval, fresh.settings.check_interval_days);
+    Ok(())
 }
 
 fn find_setting(key: &str) -> Result<&'static Setting> {
@@ -1379,6 +1382,7 @@ pub fn run_set(key: &str, value: &str) -> Result<()> {
     // after every repository, so a change made while one runs is overwritten by it.
     let _run_lock = crate::lock::acquire_interactive()?;
     let mut registry = Registry::load()?;
+    let interval = registry.settings.check_interval_days;
     let setting = find_setting(key)?;
     (setting.set)(&mut registry.settings, value)?;
     registry.save()?;
@@ -1386,6 +1390,7 @@ pub fn run_set(key: &str, value: &str) -> Result<()> {
     // The stored value, not the typed one: `devp config set auto_daemon yes` stores
     // `true`, and echoing "auto_daemon = yes" would describe a file that does not exist.
     output::print_success(&format!("{key} = {}", (setting.get)(&registry.settings)));
+    crate::setup::reschedule_if_interval_changed(interval, registry.settings.check_interval_days);
 
     // The one value that carries a caveat. A catalogue nobody has proofread is still
     // worth shipping — it is how the first speaker of that language finds the mistakes

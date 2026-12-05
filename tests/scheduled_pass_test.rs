@@ -109,3 +109,31 @@ fn a_scheduled_pass_says_why_it_skipped_and_what_it_pruned() {
     let shown = String::from_utf8_lossy(&doctor.stdout);
     assert!(shown.contains("Last scheduled pass"), "{shown}");
 }
+
+#[test]
+fn changing_the_interval_leaves_the_schedule_alone_when_installs_are_off() {
+    let tmp = TempDir::new().unwrap();
+    let config = tmp.path().join("config");
+
+    let out = devp(&config)
+        .args(["config", "set", "check_interval_days", "3"])
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{text}");
+    assert!(
+        text.contains("the background schedule was left as it is"),
+        "{text}"
+    );
+
+    // The same value again is no change, so there is nothing to say about the schedule.
+    let out = devp(&config)
+        .args(["config", "set", "check_interval_days", "3"])
+        .output()
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("background schedule was left"));
+}

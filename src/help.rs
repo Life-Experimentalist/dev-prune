@@ -567,7 +567,9 @@ timers on Linux — which runs `devp run --daemon` every `check_interval_days` d
 Globally: `enable` registers the schedule, `disable` removes it, `status` reports \
 it. With a path first, the same words act on one repository via `disable_daemon` in \
 its `.devprune.json`: the machine-wide pass keeps running, that repository sits it \
-out.";
+out.
+
+Changing `check_interval_days` updates the registered schedule.";
 
 pub const CONFIG_DAEMON_EXAMPLES: &str = "\
 EXAMPLES:
@@ -845,7 +847,8 @@ would not touch it.
 
 `--fix` is diagnosis first, then treatment — and it mends installed-but-broken only: \
 a stale or missing `devp` twin, a missing SKILL.md export, hooks or a scheduler \
-whose recorded binary moved, a drifted hook chain, and registry entries whose \
+whose recorded binary moved, a scheduler whose registered settings are out of date, \
+a drifted hook chain, and registry entries whose \
 repository is gone. Each repair is the corresponding `devp setup` pass re-run, so a \
 repair can never do more than setup itself would. It never performs a first-time \
 install, and never touches an unreadable registry — a parse failure is for you to \
