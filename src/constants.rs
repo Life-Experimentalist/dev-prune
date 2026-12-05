@@ -1115,3 +1115,7 @@ pub const BIN_NAME_SHORT: &str = "devp";
 pub const INSTALLS_SEARCH_LIMIT_NOTE: &str = "devp looks in every PATH folder and in the folders \
      the install script, cargo, Homebrew, Scoop, WinGet, npm, pnpm, yarn, bun, pip, pipx and \
      uv use. A copy placed by hand in any other folder that is not on PATH cannot be found.";
+
+/// How long a wait may last before it is announced, in milliseconds. Shorter work stays
+/// quiet; anything past about half a second starts to look stuck.
+pub const WAITING_DELAY_MILLIS: u64 = 400;

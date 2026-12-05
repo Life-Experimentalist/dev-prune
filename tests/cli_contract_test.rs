@@ -229,6 +229,23 @@ fn status_json_prints_nothing_but_the_document() {
 }
 
 #[test]
+fn piped_output_carries_no_waiting_animation() {
+    // The waiting line is for a person at a terminal. A spinner frame in a pipe or a
+    // log file is noise somebody has to filter out again.
+    let tmp = TempDir::new().unwrap();
+    let (config, _repo) = fixture(&tmp);
+
+    for args in [&["doctor"][..], &["status"][..], &["run", "--dry-run"][..]] {
+        let out = devp(&config).args(args).output().unwrap();
+        let text = combined(&out);
+        assert!(
+            !text.chars().any(|c| ('\u{2800}'..='\u{28ff}').contains(&c)),
+            "{args:?} drew a spinner into a pipe:\n{text}"
+        );
+    }
+}
+
+#[test]
 fn run_json_reports_every_candidate_with_a_stable_status_tag() {
     let tmp = TempDir::new().unwrap();
     let (config, _repo) = fixture(&tmp);

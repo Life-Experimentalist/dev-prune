@@ -1088,7 +1088,9 @@ pub fn notify_if_outdated(registry: &mut Registry) -> bool {
         // The result is deliberately ignored: `refresh_latest` moves the timestamp even
         // when the request fails, and retrying on every command while the machine is
         // offline would put a five-second stall in front of everyday work.
-        let _ = refresh_latest(registry);
+        let _ = output::while_waiting(true, "Checking for a newer release", || {
+            refresh_latest(registry)
+        });
     }
 
     if let Some(latest) = registry.latest_known_version.as_deref()

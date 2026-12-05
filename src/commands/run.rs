@@ -245,6 +245,7 @@ fn run_targeted(args: &RunArgs<'_>, filter: &AdapterFilter, target_str: &str) ->
             .as_ref()
             .is_none_or(|r| r.settings.require_confirmation)
     {
+        let checking = output::Waiting::start(!args.daemon, "Checking what can be deleted");
         let preview = engine::prune_repo_with(
             &path,
             &PruneOptions {
@@ -252,6 +253,7 @@ fn run_targeted(args: &RunArgs<'_>, filter: &AdapterFilter, target_str: &str) ->
                 ..opts.clone()
             },
         );
+        drop(checking);
         let candidates: Vec<PruneResult> = preview
             .into_iter()
             .filter(|r| matches!(r.status, PruneStatus::SkippedDryRun))
@@ -299,7 +301,16 @@ fn run_targeted(args: &RunArgs<'_>, filter: &AdapterFilter, target_str: &str) ->
         }
     }
 
+    let working = output::Waiting::start(
+        !args.json && !args.daemon,
+        if args.dry_run {
+            "Checking what can be deleted"
+        } else {
+            "Verifying lockfiles and deleting"
+        },
+    );
     let results = engine::prune_repo_with(&path, &opts);
+    drop(working);
 
     // A directory that could not be verified or deleted is a failure of the command,
     // whichever output mode asked for it. `devp run <path>` used to exit 0 after a
@@ -798,7 +809,16 @@ fn run_registry(args: &RunArgs<'_>, filter: &AdapterFilter) -> Result<()> {
     let mut left_alone: Vec<PruneResult> = Vec::new();
     let mut missing: Vec<PruneResult> = Vec::new();
     let mut orphaned: Vec<PruneResult> = Vec::new();
-    for result in engine::prune_all_with(&mut registry, &analysis) {
+    let checking = output::Waiting::start(!args.json && !args.daemon, "Checking repositories");
+    let analysed = engine::prune_all_watched(&mut registry, &analysis, &|index, total, path| {
+        checking.say(format!(
+            "Checking repository {}/{total}: {}",
+            index + 1,
+            output::folder_name(path)
+        ));
+    });
+    drop(checking);
+    for result in analysed {
         // An excepted repository leaves the pass entirely — including its failures. The
         // user said not to touch it, so a broken config in there is not this run's
         // problem and must not fail an otherwise clean exit code.
@@ -1075,7 +1095,7 @@ fn run_registry(args: &RunArgs<'_>, filter: &AdapterFilter) -> Result<()> {
     let pass_at = chrono::Utc::now();
     let trigger = crate::history::Trigger::for_run(args.daemon);
 
-    for (repo_path, dirs) in &selection {
+    for (index, (repo_path, dirs)) in selection.iter().enumerate() {
         let recorded_before = pruned_dirs.len();
         // The idle check runs again here, not just at analysis: the selector can sit
         // open for hours, and a repository someone started working in between analysis
@@ -1086,6 +1106,15 @@ fn run_registry(args: &RunArgs<'_>, filter: &AdapterFilter) -> Result<()> {
             .get(repo_path)
             .and_then(|e| e.override_idle_days)
             .unwrap_or(registry.settings.idle_days);
+        let working = output::Waiting::start(
+            !args.json && !args.daemon,
+            format!(
+                "Verifying and pruning {} ({}/{})",
+                output::folder_name(repo_path),
+                index + 1,
+                selection.len()
+            ),
+        );
         let single_results = engine::prune_repo_with(
             repo_path,
             &PruneOptions {
@@ -1108,6 +1137,7 @@ fn run_registry(args: &RunArgs<'_>, filter: &AdapterFilter) -> Result<()> {
                     .and_then(|e| e.volume_id.clone()),
             },
         );
+        drop(working);
         for result in single_results {
             match &result.status {
                 PruneStatus::Pruned => {

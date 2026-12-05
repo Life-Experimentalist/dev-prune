@@ -214,8 +214,15 @@ fn check_installation(fix: bool) -> Result<()> {
     let registry = check_configuration(&mut f);
     check_registry_writer(&mut f);
     check_integrations(&mut f, registry.as_ref());
-    check_package_managers(&mut f, registry.as_ref());
-    check_registry_health(&mut f, registry.as_ref());
+    // One scan for the two sections that need it. It sizes every registered repository,
+    // which is by far the slowest part of this command.
+    let scan = registry
+        .as_ref()
+        .filter(|r| r.repo_count() > 0)
+        .map(scan_registry)
+        .unwrap_or_default();
+    check_package_managers(&mut f, registry.as_ref(), &scan);
+    check_registry_health(&mut f, registry.as_ref(), &scan);
     check_release_state(&mut f, registry.as_ref());
     check_cache_limit(&mut f, registry.as_ref());
 
@@ -1126,13 +1133,29 @@ fn check_hook_target(f: &mut Findings, installed: &str) {
     }
 }
 
+/// Every registered repository's status, with a progress bar while it is gathered.
+fn scan_registry(registry: &Registry) -> Vec<engine::RepoStatusEntry> {
+    let active = registry
+        .repositories
+        .len()
+        .saturating_sub(registry.inactive_repos().len());
+    let bar = output::create_progress_bar("Scanning repositories", active as u64);
+    let scanned = crate::commands::status::scan_with_progress(registry, Some(&bar));
+    bar.finish_and_clear();
+    scanned
+}
+
 /// Check the package-manager binaries the registered repositories actually need.
 ///
 /// Every adapter, not just the needed ones, would report `bun: not found` on a machine
 /// with no JavaScript on it at all — a warning about a tool the user has deliberately not
 /// installed. So the list comes from what is registered, and only falls back to all eight
 /// when nothing is registered yet and there is nothing else to go on.
-fn check_package_managers(f: &mut Findings, registry: Option<&Registry>) {
+fn check_package_managers(
+    f: &mut Findings,
+    registry: Option<&Registry>,
+    entries: &[engine::RepoStatusEntry],
+) {
     f.section("Package managers");
 
     // `required` distinguishes a manager some registered repository actually depends on
@@ -1140,9 +1163,9 @@ fn check_package_managers(f: &mut Findings, registry: Option<&Registry>) {
     // with no Go project on it is noise the user cannot act on and would not want to.
     let (needed, required): (Vec<String>, bool) = match registry {
         Some(r) if r.repo_count() > 0 => {
-            let mut names: Vec<String> = engine::get_full_status(r)
-                .into_iter()
-                .flat_map(|e| e.adapters)
+            let mut names: Vec<String> = entries
+                .iter()
+                .flat_map(|e| e.adapters.iter().cloned())
                 .collect();
             names.sort();
             names.dedup();
@@ -1195,7 +1218,11 @@ fn check_package_managers(f: &mut Findings, registry: Option<&Registry>) {
     }
 }
 
-fn check_registry_health(f: &mut Findings, registry: Option<&Registry>) {
+fn check_registry_health(
+    f: &mut Findings,
+    registry: Option<&Registry>,
+    entries: &[engine::RepoStatusEntry],
+) {
     f.section("Registered repositories");
 
     let Some(registry) = registry else { return };
@@ -1204,7 +1231,6 @@ fn check_registry_health(f: &mut Findings, registry: Option<&Registry>) {
         return;
     }
 
-    let entries = engine::get_full_status(registry);
     // A note, never a warning: an unplugged backup drive is an ordinary state and
     // `devp doctor` exits 0 for it. Nothing to fix either, since the entries return to
     // normal when the drive does.
@@ -1285,7 +1311,7 @@ fn check_registry_health(f: &mut Findings, registry: Option<&Registry>) {
 
     // An unreadable `.devprune.json` *is* breakage: the file that cannot be read may be
     // the one saying `"ignore": true`, so the repository is skipped until it is fixed.
-    for entry in &entries {
+    for entry in entries {
         if let SkipReason::ConfigError(e) = &entry.reason {
             f.problem(
                 "Unreadable config",
