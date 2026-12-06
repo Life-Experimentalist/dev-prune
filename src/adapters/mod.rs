@@ -45,6 +45,7 @@ pub mod sbt;
 pub mod stack;
 pub mod swift;
 pub mod terraform;
+pub mod tooling;
 pub mod unity;
 pub mod unreal;
 pub mod uv;
@@ -1738,7 +1739,7 @@ pub fn adapter_binary(adapter: &str) -> &str {
 ///
 /// `devp doctor` naming a missing manager without saying how to get it is a finding the
 /// reader has to go and research; every other finding it prints carries its own repair.
-const INSTALL_HINTS: [(&str, &str); 18] = [
+const INSTALL_HINTS: [(&str, &str); 31] = [
     ("npm", "ships with Node.js — https://nodejs.org"),
     (
         "pnpm",
@@ -1787,6 +1788,27 @@ const INSTALL_HINTS: [(&str, &str); 18] = [
         "https://dart.dev/get-dart — or the Flutter SDK, which bundles it",
     ),
     ("pixi", "https://pixi.sh/latest/installation/"),
+    // The adapters below have no restore binary, so doctor never prints these; the tooling
+    // table in `tooling.rs` reads them when it says what a missing tool needs.
+    ("maven", "https://maven.apache.org/install.html"),
+    ("gradle", "https://gradle.org/install/"),
+    ("dotnet_build", "https://dotnet.microsoft.com/download"),
+    ("cmake_build", "https://cmake.org/download/"),
+    ("cabal", "https://www.haskell.org/ghcup/"),
+    (
+        "stack",
+        "https://docs.haskellstack.org/en/stable/install_and_upgrade/",
+    ),
+    ("sbt", "https://www.scala-sbt.org/download/"),
+    ("swift", "https://www.swift.org/install/"),
+    (
+        "vcpkg",
+        "https://learn.microsoft.com/vcpkg/get_started/get-started",
+    ),
+    ("zig", "https://ziglang.org/download/"),
+    ("venv", "https://www.python.org/downloads/"),
+    ("pycache", "https://www.python.org/downloads/"),
+    ("mix_build", "https://elixir-lang.org/install.html"),
 ];
 
 /// How to install the manager behind `adapter`, if there is a one-line answer.

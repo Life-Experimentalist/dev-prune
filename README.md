@@ -1082,6 +1082,11 @@ both lists of one file is a typo rather than a decision, since the exclusion win
 declaration then never runs; `devp doctor` points that out. Delete the exclusion and
 the declaration is back in force.
 
+The same list is your never-prune list for directories an adapter finds: a path in
+`prunable.exclude`, anything inside it, and any directory that holds it is skipped by every
+adapter, per repository. A directory called `.remember` is protected in every repository
+with no entry.
+
 An out-of-range value is rejected with the range in the message rather than silently
 clamped. `scan_depth` included: `config set` accepts `1`–`32` and refuses anything else
 outright — the clamp to that range survives only as the backstop for a hand-edited

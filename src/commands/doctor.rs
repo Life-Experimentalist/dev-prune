@@ -1312,7 +1312,13 @@ fn check_package_managers(
         f.note("", "nothing is registered yet, so this is the full list");
     }
 
+    // Adapters the loop below already warned about, so the tooling note does not say the
+    // same thing a second time in a gentler voice.
+    let mut warned: Vec<String> = Vec::new();
     for status in adapters::scan_required_binaries(&needed) {
+        if !status.available && required {
+            warned.push(status.name.clone());
+        }
         match (status.available, status.version) {
             (true, Some(v)) => f.ok(&status.name, &v),
             (true, None) => f.ok(&status.name, "available"),
@@ -1336,6 +1342,24 @@ fn check_package_managers(
             "not on PATH — `devp restore` cannot rebuild a plain virtual environment. \
              Install it: https://www.python.org/downloads/",
         );
+        warned.push("venv".to_string());
+    }
+
+    // What each ecosystem needs beyond the one restore binary, said as information: a
+    // missing tool blocks nothing, and this exit code does not move for it.
+    if required {
+        for name in needed.iter().filter(|n| !warned.contains(n)) {
+            let facts = adapters::tooling::facts(name);
+            if facts.tools_missing.is_empty() {
+                continue;
+            }
+            let needs = adapters::tooling::needs_line(&facts.tools_missing);
+            let detail = match &facts.install_hint {
+                Some(hint) => format!("{needs}, not on PATH. Install: {hint}"),
+                None => format!("{needs}, not on PATH"),
+            };
+            f.note(name, &detail);
+        }
     }
 }
 
@@ -2039,7 +2063,16 @@ fn check_repo_projects(f: &mut Findings, path: &Path, ctx: &RepoContext) -> Vec<
                 );
             }
 
-            let bloat = adapter.bloat_dirs(&project.path);
+            let never_prune = ctx
+                .declared
+                .as_ref()
+                .map(|p| p.exclude.as_slice())
+                .unwrap_or_default();
+            let bloat: Vec<_> = adapter
+                .bloat_dirs(&project.path)
+                .into_iter()
+                .filter(|bd| !crate::declared::is_protected(path, &bd.path, never_prune))
+                .collect();
             if bloat.is_empty() {
                 f.note("    Bloat", "nothing installed — nothing to reclaim");
                 reports.push(ProjectReport {
