@@ -251,7 +251,7 @@ repository is also a Claude Code plugin marketplace:
 /plugin install dev-prune@dev-prune
 ```
 
-One skill, no hooks and no MCP server, and it is the same `SKILL.md` the binary embeds.
+One skill, no hooks and no MCP server, and it is the same `SKILL.md` and `references/` folder the binary embeds.
 That is the useful order for an agent: read what dev-prune does and refuses to do, then
 install it.
 
@@ -421,11 +421,13 @@ much is reclaimable right now.
 
 With a TTY the table is interactive: `↑`/`↓` move, `p` pre-selects every candidate,
 `Space` deselects the one you are keeping, `Enter` prunes the rest, `i` asks and then
-toggles ignore for a repository, `q` exits. On a terminal at least 110 columns wide an
+toggles ignore for a repository, `q` exits. Columns that do not fit the terminal are
+reached with `←`/`→`, and the frame says how many are hidden each way. On a terminal at least 110 columns wide an
 inspector pane sits beside the table (below it on a narrower one with the rows to spare):
 the selected repository's per-directory sizes, root-commit identity, idle window, lifetime
 space saved, a sparkline of its commits over the last 26 weeks and the largest entries
-inside its bloat. `Tab` hides and shows it. Without a TTY, the same table is printed and
+inside its bloat, plus why a prune would skip it and the command that restores it. `Tab`
+hides and shows it. Without a TTY, the same table is printed and
 the command exits.
 
 </details>
@@ -630,7 +632,7 @@ process that leaves a dirty working tree is a surprise.
 | 🤖 **Self-installing automation**              | OS-native scheduler (Task Scheduler, LaunchAgent, systemd user timer) and non-blocking Git hooks, installed once the first run’s walkthrough is accepted (quitting it installs nothing) and restored after an upgrade. `auto_setup`, `auto_hooks`, `auto_daemon` or `DEV_PRUNE_NO_AUTO_SETUP=1` turn it off                                                                                                             |
 | ⚡ **0ms opt-out**                             | An `ignore.devprune.json` in a repository root is honoured by file presence alone — no read, no parse. It applies at registration as well: a bulk scan (`devp init`, and the scheduled pass's own discovery) will not register a repository that holds it, so a repository can decline before it ever reaches `devp status`. `devp link <path>` still registers one, because naming a single repository is not a bulk scan                                                                                                                                                                                                                                                       |
 | 🔌 **`--json` on every reporting command**     | `run`, `status`, `stats`, `history`, `trust` and `caches` each emit one versioned document on stdout, diagnostics on stderr. Built for scripts and agents                                                                                                                                                                                                              |
-| 🧠 **AI agent skill**                          | A token-lean `SKILL.md` embedded in the binary; `devp skill` exports it and prints onboarding prompts for Claude Code, Gemini Antigravity, Cursor, Windsurf, Copilot and OpenClaw, and the repository doubles as a Claude Code plugin marketplace                                                                                                                                                                           |
+| 🧠 **AI agent skill**                          | A lean `SKILL.md` plus a `references/` folder opened only when needed, embedded in the binary and kept current after upgrades; `devp skill` exports it and prints onboarding prompts for Claude Code, Gemini Antigravity, Cursor, Windsurf, Copilot and OpenClaw, and the repository doubles as a Claude Code plugin marketplace                                                                                                                                                                           |
 | 🧰 **Editor extension**                        | Validates `.devprune.json` as you type and shows the workspace's reclaimable size in the status bar. `devp setup` offers to install it — once, only at a terminal — into VS Code, VSCodium, Cursor, Windsurf, Positron or Kiro, each from its own registry, falling back to the `.vsix` from the extension's own release. [docs/IDE_INTEGRATION.md](docs/IDE_INTEGRATION.md)         |
 | 🖼️ **File manager icons**                      | `devp icon` registers `*.devprune.json` with the OS file manager — a real `shared-mime-info` type plus hicolor icons on Linux, a folder icon on Windows. It never edits your editor settings, `PATH` or shell startup files                                                                                                                                 |
 | 🌏 **Unicode-safe paths**                      | A repository at `ワークスペース/项目目录名称测试/프론트엔드` scans, verifies, prunes and restores exactly like an ASCII one, on all three platforms. Terminal tables are padded by display *column*, not by character, so full-width CJK names keep `devp status` and `devp doctor` aligned. Accented Latin, Cyrillic, Arabic and emoji directory names too |
@@ -654,13 +656,13 @@ process that leaves a dirty working tree is a surprise.
 | `devp completions`     | `bash`, `zsh`, `fish`, `powershell`, `elvish`                       | Prints a shell completion script to stdout, generated from the same argument definitions the binary parses with                                                                                                                                               |
 | `devp caches`          | `clear <manager\|all>`, `--json`                                    | Sizes every package manager cache on the machine and prints the command that clears each. The report deletes nothing, and the schedule clears only a Go build or ccache cache over `cache_limit_gib`, and only if you turn on `cache_auto_trim`; `clear` empties one when you type it, after asking                                                  |
 | `devp caches docker`   | `podman`, `containers [ENGINE]` (`nerdctl`, `finch`, `container`), `--json` | What a container engine holds — images, containers, volumes, build cache — each sized, with what the engine calls reclaimable, then the prune commands. The report deletes nothing; `devp caches clear <engine>` runs the narrow ones when you name it — a volume only through `--include-volumes`, picked by name at a terminal                                     |
-| `devp trust`           | `--json`                                                            | What dev-prune may do on this machine: the guarantees the code enforces, then the scheduler, hooks and settings read live, then every copy of dev-prune on the machine with the manager that installed it and its SHA-256. Read-only                          |
+| `devp trust`           | `--json`, `--fix-ownership`, `--yes`                                    | What dev-prune may do on this machine: the guarantees the code enforces, then the scheduler, hooks and settings read live, then every copy of dev-prune on the machine with the manager that installed it and its SHA-256. Read-only; `--fix-ownership` is the one repair, and asks first |
 | `devp restore [PATH]`  | `--last-run`                                                        | Reinstalls dependencies for every project in a tree; `--last-run` undoes the last prune pass                                                                                                                                                                  |
 | `devp doctor [PATH]`   | `--fix`                                                             | Diagnoses the installation, or one repository — ending with the single reason a pass would or would not touch it. `--fix` repairs what the checks found; it never performs a first-time install                                                               |
 | `devp config [ACTION]` | `get`, `set`, `show`, `wizard`, `project`, `daemon`, `hook`, `icon` | Global settings, per-repository `.devprune.json`, scheduler, Git hooks, file manager icons                                                                                                                                                                    |
 | `devp setup`           | `--status`                                                          | Installs any missing integration; `--status` only reports                                                                                                                                                                                                     |
 | `devp update`          | `--offline`, `-y`, `--install`                                      | Prints the installed version, checks GitHub for a newer release, shows the upgrade command for your install channel, then asks `[y/N]` before installing when there is one; `-y` answers yes, `--install` skips the report and installs straight away |
-| `devp skill`           | `--agent <editor>`                                                  | Exports `SKILL.md` and prints AI agent onboarding prompts; `--agent` writes per-repository rules for 16 editors — Cursor, Windsurf, Antigravity, Cline, Roo, Kilo Code, Continue, Amazon Q, Kiro, Trae, Junie, Gemini CLI, Zed, Copilot, Aider or `AGENTS.md` |
+| `devp skill`           | `--agent <editor>`                                                  | Exports `SKILL.md` and its `references/` folder and prints AI agent onboarding prompts; `--agent` writes per-repository rules for 16 editors — Cursor, Windsurf, Antigravity, Cline, Roo, Kilo Code, Continue, Amazon Q, Kiro, Trae, Junie, Gemini CLI, Zed, Copilot, Aider or `AGENTS.md` |
 | `devp man`             | `--dir <dir>`                                                       | The manual as man pages, generated from the same argument definitions `--help` prints; alone it emits `devp(1)` to stdout, `--dir` writes the full set                                                                                                        |
 | `devp uninstall`       | `--deep`                                                            | Removes the scheduler, hooks, both binaries and every other installed copy it can find on the machine; `--deep` also clears configuration                                                                                                                     |
 | `devp -V`              | :------------------------------------------------------------------ | Version plus an environment audit: OS, architecture, config path, PATH activation                                                                                                                                                                             |
@@ -673,6 +675,11 @@ A misspelled action is rejected rather than quietly reported as status.
 `--help` is the manual: every command and every `config` subcommand carries long-form
 help with worked examples — `devp run --help`, `devp config hook --help`, and so on at
 every level — while `-h` keeps the short version.
+
+A report longer than the terminal (`--help`, `history`, `stats`, `doctor`, `caches`, `config show` and
+similar) opens in a small scrolling view: `j`/`k` or the arrow keys, `Space`/`b` for pages, `g`/`G`
+for the ends, `q` to close. `--json`, `--quiet`, `--daemon`, `--yes` and piped output are never paged,
+and `DEV_PRUNE_NO_TUI` turns the view off.
 
 Exit codes are a contract: `0` success, `1` failure, `2` unusable arguments. Full flag
 list, every setting and the `--json` schema: **[docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md)**.
@@ -749,7 +756,9 @@ for every manager at once, measured against each
 manager's whole footprint. `default=10,npm=4` gives one of them a figure of its own,
 and a manager named outright is held to that rather than to both. The first run
 suggests `default=10`, and any ceiling you have already set counts as the suggestion
-taken — `devp config recommended` never overwrites a number you chose. A manager over its cap is **marked** in `devp caches` —
+taken — `devp config recommended` never overwrites a number you chose. When a manager
+dev-prune can empty holds more than 20 GiB and has no cap, `devp caches` ends with the
+exact command for one, which keeps the caps you already have. A manager over its cap is **marked** in `devp caches` —
 setting one deletes nothing — and `devp caches clear --over-cap all` empties exactly
 what is marked, when you type it. It is keyed by the names `devp caches clear` takes
 (`npm`, `pnpm`, `uv`, `pip`, `cargo`, `go`, `nuget`, …) rather than by adapter name,
@@ -1081,7 +1090,8 @@ Installation registers an OS-native scheduler — Windows Task Scheduler, a macO
 LaunchAgent, or a systemd user timer — that runs a pass every `check_interval_days`, plus
 non-blocking `post-commit`, `post-checkout` and `post-merge` Git hooks that register new
 repositories as you visit them. Both are reinstated after an upgrade if anything went
-missing.
+missing. Changing `check_interval_days` updates the real schedule, and `devp setup` or
+`devp doctor --fix` repair an entry that has drifted.
 
 Once it is installed you stop typing `devp run`. The clip under [What it looks
 like](#what-it-looks-like) is what that looks like after a few weeks: scheduled passes in
@@ -1093,8 +1103,13 @@ walkthrough on its first attended run, before anything is installed: finishing t
 walkthrough is the yes, quitting it is a durable no, and `devp setup` changes the
 answer whenever you like.
 
+Each scheduled pass leaves a record in the config directory (`scheduler.log` and
+`last-scheduled-pass.json`), and `devp daemon status` and `devp doctor` print when the last
+pass ran, how it ended and what failed. A manual `devp run` writes neither.
+
 ```bash
 devp setup --status              # what is installed, what is not, and why
+devp daemon status               # when the last scheduled pass ran, and what failed
 devp config set auto_setup false # stop the unattended pass entirely
 devp uninstall                   # remove the scheduler, hooks and the devp link
 ```
