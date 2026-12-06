@@ -201,11 +201,22 @@ fn get_last_commit_time_within(repo_path: &Path, ceiling: Duration) -> Result<Op
     ))
 }
 
+/// Whether `entry` is a directory that is a separate checkout inside the one being walked.
+///
+/// Workspace discovery already treats a submodule or nested clone as a repository of its
+/// own, with its own activity clock. The mtime walk did not, and on a repository that
+/// keeps agent worktrees under `.claude/worktrees` that meant reading 673 thousand files
+/// from 189 other checkouts to answer a question about 12 thousand: `devp status` took
+/// over three minutes on one such project. The root of the walk is never "nested".
+fn is_nested_checkout(entry: &walkdir::DirEntry) -> bool {
+    entry.depth() > 0 && entry.file_type().is_dir() && entry.path().join(".git").exists()
+}
+
 /// Scan all source files in a repo and return the latest `mtime`.
 ///
 /// Used as a fallback for empty repos (no commits). Excludes bloat directories, the
-/// `.git` folder itself, and every file dev-prune writes into a repository — see
-/// [`EXCLUDED_FILES`].
+/// `.git` folder itself, every file dev-prune writes into a repository (see
+/// [`EXCLUDED_FILES`]) and any nested checkout, which has its own activity.
 pub fn get_mtime_activity(repo_path: &Path) -> Result<Option<SystemTime>> {
     let mut latest: Option<SystemTime> = None;
 
@@ -216,7 +227,9 @@ pub fn get_mtime_activity(repo_path: &Path) -> Result<Option<SystemTime>> {
         .into_iter()
         .filter_entry(|entry| {
             let name = entry.file_name().to_string_lossy();
-            !EXCLUDED_DIRS.contains(&name.as_ref()) && !EXCLUDED_FILES.contains(&name.as_ref())
+            !EXCLUDED_DIRS.contains(&name.as_ref())
+                && !EXCLUDED_FILES.contains(&name.as_ref())
+                && !is_nested_checkout(entry)
         });
 
     for entry in walker.flatten() {
@@ -388,6 +401,46 @@ mod tests {
         // The root dir itself might return something, but no source files
         // This just verifies it doesn't crash
         assert!(activity.is_some() || activity.is_none());
+    }
+
+    #[test]
+    fn a_nested_checkout_does_not_count_as_activity_of_its_parent() {
+        // The bug this pins: agent worktrees under `.claude/worktrees` each hold a full
+        // checkout, and walking all of them made one `devp status` take minutes.
+        let tmp = TempDir::new().unwrap();
+        fs::write(tmp.path().join("main.rs"), "fn main() {}").unwrap();
+        let old = SystemTime::now() - Duration::from_secs(40 * 24 * 60 * 60);
+        fs::File::options()
+            .write(true)
+            .open(tmp.path().join("main.rs"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+
+        // A directory `.git` (submodule or clone) and a `.git` file (linked worktree).
+        let clone = tmp.path().join("nested").join("clone");
+        fs::create_dir_all(clone.join(".git")).unwrap();
+        fs::write(clone.join("fresh.rs"), "x").unwrap();
+        let worktree = tmp.path().join("nested").join("worktree");
+        fs::create_dir_all(&worktree).unwrap();
+        fs::write(worktree.join(".git"), "gitdir: /repo/.git/worktrees/wt").unwrap();
+        fs::write(worktree.join("fresh.rs"), "x").unwrap();
+
+        let activity = get_mtime_activity(tmp.path()).unwrap().unwrap();
+        assert!(
+            activity < SystemTime::now() - Duration::from_secs(30 * 24 * 60 * 60),
+            "files in nested checkouts must not move the parent's activity"
+        );
+    }
+
+    #[test]
+    fn the_walk_root_is_not_skipped_for_being_a_checkout() {
+        // Every repository has its own `.git`; the nested-checkout rule must only apply
+        // below the root or no repository would ever have any activity.
+        let tmp = TempDir::new().unwrap();
+        fs::create_dir(tmp.path().join(".git")).unwrap();
+        fs::write(tmp.path().join("main.rs"), "fn main() {}").unwrap();
+        assert!(get_mtime_activity(tmp.path()).unwrap().is_some());
     }
 
     #[test]
