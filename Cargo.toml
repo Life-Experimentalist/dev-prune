@@ -33,8 +33,8 @@ default-run = "dev-prune"
 # An allowlist, not an exclude list, and deliberately so.
 #
 # Three of these entries are load-bearing: `build.rs` reads `assets/icon.ico`, and the
-# binary embeds `schemas/`, `assets/mimetype/` and `.agents/skills/dev-prune/SKILL.md`
-# with `include_bytes!`/`include_str!`. A published crate missing any of them does not
+# binary embeds `schemas/`, `assets/mimetype/` and the whole `.agents/skills/dev-prune/`
+# directory (`SKILL.md` and `references/`) with `include_bytes!`/`include_str!`. A published crate missing any of them does not
 # fail at runtime — it fails to compile, for everyone, and the only fix is a new version.
 #
 # The dotted path has to be spelled out: cargo does not pick up `.agents/` on its own.
@@ -60,7 +60,7 @@ include = [
     "/assets/icon.icns",
     "/assets/mimetype",
     "/assets/README.md",
-    "/.agents/skills/dev-prune/SKILL.md",
+    "/.agents/skills/dev-prune",
     "/.agents/rules/dev-prune.rules.md",
 ]
 

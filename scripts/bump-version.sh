@@ -43,7 +43,7 @@ rewrite scripts/install.ps1 's/^\$fallbackVersion = .*/$fallbackVersion = '"'$ve
 rewrite site/src/App.jsx "s/^const VERSION = \"[^\"]*\";/const VERSION = \"$version\";/"
 rewrite site/public/llms.txt "s/Version [0-9][0-9A-Za-z.+-]*\./Version $version./"
 rewrite .agents/skills/dev-prune/SKILL.md \
-    "s/\*\*Skill version: [0-9][0-9A-Za-z.+-]*\.\*\*/**Skill version: $version.**/"
+    "s/^version: [0-9][0-9A-Za-z.+-]*\$/version: $version/"
 rewrite site/index.html "s/\"softwareVersion\": \"[^\"]*\"/\"softwareVersion\": \"$version\"/"
 rewrite npm/package.json "s/\": \"[0-9][0-9A-Za-z.+-]*\"/\": \"$version\"/"
 # Two rewrites for docs/CLI_REFERENCE.md because check-version.sh makes two checks on it,
