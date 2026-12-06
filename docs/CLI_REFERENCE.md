@@ -364,8 +364,9 @@ prints the short version, `devp help <command>` is equivalent to `--help`.
   running the tasks again. The config file has to be tracked in git, a JavaScript
   lockfile (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lockb` or `bun.lock`) has to sit
   beside it, and no file under a claimed directory may be tracked; a git that cannot
-  answer refuses too. `.nx/installation` and `.turbo/config.json` (the `turbo link`
-  remote-cache link, which `turbo run` does not recreate) are never claimed, symlinked
+  answer refuses too. Only those three directories are claimed:
+  everything else under `.nx/` or `.turbo/` (`.nx/installation`, `.turbo/config.json`)
+  is left alone, symlinked
   directories are skipped, and build output such as `dist/` is not part of it. Neither
   `nx` nor `turbo` needs to be installed, and nothing is executed during the proof.
   User-home caches (`~/.cargo`, `~/.m2`, `~/.gradle`) are never touched; those
@@ -777,7 +778,7 @@ Also takes `--except <MANAGERS>` with `all`, and a comma-separated list as the t
     | `enable_stack` | `false` | Turn on the opt-in Haskell Stack adapter (`.stack-work/` beside a `stack.yaml` that names its `resolver:` or `snapshot:`; the next `stack build` compiles it again) |
     | `enable_cabal` | `false` | Turn on the opt-in Haskell Cabal adapter (`dist-newstyle/` beside a `cabal.project` declaring its `packages`; a lone `*.cabal` file is never claimed; the next `cabal build` compiles it again) |
     | `enable_sbt` | `false` | Turn on the opt-in sbt adapter (`target/` and `project/target/` beside a `build.sbt` carrying a setting, or whose `project/build.properties` pins `sbt.version`; the next `sbt compile` writes both again) |
-    | `enable_nx_turbo` | `false` | Turn on the opt-in Nx and Turborepo adapter (`.nx/cache`, `.nx/workspace-data` beside a git-tracked `nx.json`, and `.turbo/cache` beside a git-tracked `turbo.json` or `turbo.jsonc`, with a JavaScript lockfile in the repository; refused when anything under them is tracked; `.nx/installation` and `.turbo/config.json` are never claimed; the next `nx <target>` or `turbo run <task>` recomputes whatever the cache used to answer) |
+    | `enable_nx_turbo` | `false` | Turn on the opt-in Nx and Turborepo adapter (`.nx/cache`, `.nx/workspace-data` beside a git-tracked `nx.json`, and `.turbo/cache` beside a git-tracked `turbo.json` or `turbo.jsonc`, with a JavaScript lockfile beside the config file; refused when anything under them is tracked; everything else under `.nx/` and `.turbo/` is left alone; the next `nx <target>` or `turbo run <task>` recomputes whatever the cache used to answer) |
     | `build_idle_days` | `45` | Extra idle threshold for the opt-in build adapters (cargo, gradle, maven, swift, dart, mix_build, vcpkg, cmake_build, dotnet_build, godot, unity, unreal, defold, cocos, zig, stack, cabal, sbt, nx_turbo), applied as `max(build_idle_days, idle_days)` |
 
     **Shared download caches** — One key, because the cap only ever marks — the clearing is a command you type.

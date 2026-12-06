@@ -74,9 +74,9 @@ not with the downloaded dependencies.
 | --- | --- | --- | --- |
 | `enable_nx_turbo` | a git-tracked `nx.json` (for `.nx/`) or `turbo.json` / `turbo.jsonc` (for `.turbo/`), beside a JavaScript lockfile | `.nx/cache`, `.nx/workspace-data`, `.turbo/cache` | next `nx <target>` or `turbo run <task>` |
 
-The claim is deliberately smaller than the two directory names. `.nx/installation`
-(the pinned Nx version) and `.turbo/config.json` (the remote-cache link that
-`turbo link` writes, which `turbo run` does not recreate) are never touched. A directory
+The claim is deliberately smaller than the two directory names: only the three
+directories in the table are claimed, and everything else under `.nx/` or `.turbo/`
+(`.nx/installation`, `.turbo/config.json`) is never touched. A directory
 is refused when any file under it is tracked in git, when the configuration file is
 not tracked, or when git cannot answer. Build outputs such as `dist/` are not part of
 this adapter and never will be.

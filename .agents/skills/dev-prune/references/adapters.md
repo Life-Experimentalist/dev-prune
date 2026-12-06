@@ -69,7 +69,7 @@ over plain venv when `uv.lock` or `[tool.uv]` is present.
 | stack *(opt-in)* | `stack.yaml` | `.stack-work` | `stack.yaml` names its `resolver:` (or `snapshot:`) | next `stack build` |
 | cabal *(opt-in)* | `cabal.project` | `dist-newstyle` | `cabal.project` declares its `packages` (a lone `*.cabal` is never claimed) | next `cabal build` |
 | sbt *(opt-in)* | `build.sbt` | `target`, `project/target` | `build.sbt` carries a setting, or `project/build.properties` pins `sbt.version` | next `sbt compile` |
-| nx_turbo *(opt-in)* | `nx.json`, `turbo.json` or `turbo.jsonc` | `.nx/cache`, `.nx/workspace-data`, `.turbo/cache` (never `.nx/installation` or `.turbo/config.json`) | the config file is tracked in git, a JavaScript lockfile is present, and nothing under the cache is tracked (git that cannot answer refuses) | next `nx <target>` or `turbo run <task>` recomputes it |
+| nx_turbo *(opt-in)* | `nx.json`, `turbo.json` or `turbo.jsonc` | `.nx/cache`, `.nx/workspace-data`, `.turbo/cache` (everything else under `.nx/` and `.turbo/` is left alone) | the config file is tracked in git, a JavaScript lockfile is present, and nothing under the cache is tracked (git that cannot answer refuses) | next `nx <target>` or `turbo run <task>` recomputes it |
 
 cargo, gradle, maven, swift, dart, mix_build, vcpkg, cmake_build, dotnet_build, godot, unity, unreal, defold, cocos, zig, stack, cabal, sbt and nx_turbo ship **disabled**,
 a build directory takes far longer to regenerate than a dependency directory (a full

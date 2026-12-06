@@ -18,11 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   repository uses either tool and it is off. See
   [Opt-in build adapters](docs/OPT_IN_BUILD_ADAPTERS.md#monorepo-task-caches).
   - Nothing is claimed unless the config file is tracked in git, a JavaScript lockfile
-    sits in the repository, and no file under the cache directories is tracked. If git
+    sits beside the config file, and no file under the cache directories is tracked. If git
     cannot answer, the repository is skipped.
-  - `.nx/installation` and `.turbo/config.json` (the remote-cache link that `turbo link`
-    writes, which `turbo run` does not recreate) are never touched, and neither is any
-    build output such as `dist/`.
+  - Only those three directories are claimed. Anything else under `.nx/` or `.turbo/`
+    (`.nx/installation`, `.turbo/config.json` and so on) is never touched, and neither is
+    any build output such as `dist/`.
   - Neither `nx` nor `turbo` has to be installed, and nothing is executed to prove the
     cache can come back.
 

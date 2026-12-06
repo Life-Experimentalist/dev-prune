@@ -750,7 +750,7 @@ the steps `build.zig` declares. stack requires `stack.yaml` to name its `resolve
 `project/target/` only, never a sub-project's. nx_turbo requires the `nx.json` or
 `turbo.json`/`turbo.jsonc` to be tracked in git, a JavaScript lockfile to sit beside it, and
 no file under the claimed cache directories to be tracked (a git that cannot answer refuses);
-`.nx/installation` and `.turbo/config.json` are never claimed and nothing is executed during the proof.
+only those three directories are claimed (`.nx/installation`, `.turbo/config.json` and the rest are left alone) and nothing is executed during the proof.
 
 Any of the thirty-seven can be switched off with `disabled_adapters`.
 
