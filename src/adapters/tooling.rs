@@ -28,7 +28,7 @@ const PYTHON: &[&str] = &["python", "python3"];
 type Requirement = &'static [&'static [&'static str]];
 
 /// One row per adapter, and `every_adapter_has_a_row` keeps it that way.
-const REQUIREMENTS: [(&str, Requirement); 37] = [
+const REQUIREMENTS: [(&str, Requirement); 38] = [
     ("bun", &[&["bun"]]),
     ("bundler", &[&["bundle"]]),
     ("cabal", &[&["cabal"]]),
@@ -46,6 +46,8 @@ const REQUIREMENTS: [(&str, Requirement); 37] = [
     // The wrapper script ships with the project, but it still needs a JVM to run.
     ("gradle", &[&["gradle", "java"]]),
     ("maven", &[&["mvn", "java"]]),
+    // Nothing is executed to claim the caches; the lockfile and config in git are the proof.
+    ("nx_turbo", &[]),
     ("mix", &[&["mix"]]),
     ("mix_build", &[&["mix"]]),
     ("npm", &[&["node"], &["npm"]]),

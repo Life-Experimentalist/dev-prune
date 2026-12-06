@@ -386,6 +386,16 @@ const RECOMMENDED: &[Recommendation] = &[
         taken: None,
     },
     Recommendation {
+        key: "enable_nx_turbo",
+        label: "Nx and Turborepo task caches",
+        why: "`.nx/cache`, `.nx/workspace-data` and `.turbo/cache` beside a tracked \
+              `nx.json` or `turbo.json` are task caches that the next `nx` or \
+              `turbo run` recomputes; the first run afterwards is slower.",
+        value: "true",
+        cautious: false,
+        taken: None,
+    },
+    Recommendation {
         key: "enable_platformio",
         label: "PlatformIO build and library trees",
         why: "`.pio/build` and `.pio/libdeps` beside a tracked `platformio.ini` are \
@@ -963,9 +973,23 @@ const SETTINGS: &[Setting] = &[
         },
     },
     Setting {
+        key: "enable_nx_turbo",
+        category: Category::BuildTrees,
+        since: "1.25.0",
+        kind: Kind::Toggle,
+        help: "Turn on the opt-in Nx and Turborepo adapter (.nx/cache, .nx/workspace-data and .turbo/cache come back by re-running the tasks).",
+        plain: "Clean the Nx and Turborepo task caches too. The next `nx` or `turbo run` \
+                recomputes whatever they used to answer, so the first run afterwards is slower.",
+        get: |s| s.enable_nx_turbo.to_string(),
+        set: |s, v| {
+            s.enable_nx_turbo = parse_bool("enable_nx_turbo", v)?;
+            Ok(())
+        },
+    },
+    Setting {
         key: "enable_platformio",
         category: Category::BuildTrees,
-        since: "1.26.0",
+        since: "1.25.0",
         kind: Kind::Toggle,
         help: "Turn on the opt-in PlatformIO adapter (.pio/build and .pio/libdeps come back on the next `pio run`).",
         plain: "Clean PlatformIO's build output and installed libraries too. `pio run` \

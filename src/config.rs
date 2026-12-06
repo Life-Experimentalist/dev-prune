@@ -193,6 +193,11 @@ pub struct Settings {
     /// `sbt compile`. See [`crate::adapters::sbt`].
     #[serde(default)]
     pub enable_sbt: bool,
+    /// Whether the opt-in Nx and Turborepo adapter is active. Off by default:
+    /// `.nx/cache`, `.nx/workspace-data` and `.turbo/cache` hold task outputs, and they
+    /// come back by running every cached task again. See [`crate::adapters::nx_turbo`].
+    #[serde(default)]
+    pub enable_nx_turbo: bool,
     /// Whether the opt-in PlatformIO adapter is active. Off by default: `.pio/build` is
     /// compiled output and `.pio/libdeps` is downloaded libraries, and both come back on
     /// the next `pio run`. See [`crate::adapters::platformio`].
@@ -455,6 +460,7 @@ impl Default for Settings {
             enable_stack: false,
             enable_cabal: false,
             enable_sbt: false,
+            enable_nx_turbo: false,
             enable_platformio: false,
             build_idle_days: constants::DEFAULT_BUILD_IDLE_DAYS,
             auto_update: constants::DEFAULT_AUTO_UPDATE,

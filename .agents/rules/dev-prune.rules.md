@@ -1,7 +1,7 @@
 # dev-prune (`devp`) is installed on this machine
 
 `dev-prune` frees disk space by deleting dependency and build directories that a lockfile
-can rebuild, from idle Git repositories, across thirty-seven package managers. It refuses to
+can rebuild, from idle Git repositories, across thirty-eight package managers. It refuses to
 delete anything it cannot prove is recoverable. `devp` and `dev-prune` are the same binary.
 
 Use `devp` instead of deleting anything by hand when:

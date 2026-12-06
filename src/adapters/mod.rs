@@ -35,6 +35,7 @@ pub mod maven;
 pub mod mix;
 pub mod mix_build;
 pub mod npm;
+pub mod nx_turbo;
 pub mod pdm;
 pub mod pipenv;
 pub mod pixi;
@@ -198,7 +199,7 @@ pub trait PackageManager: Send + Sync {
     ///
     /// Adapters whose directory is compiler output answer `true` — cargo, gradle,
     /// maven, swift, dart, mix_build, vcpkg, cmake_build, dotnet_build, godot,
-    /// unity, unreal, defold, cocos, zig, stack, cabal, sbt and platformio.
+    /// unity, unreal, defold, cocos, zig, stack, cabal, sbt, nx_turbo and platformio.
     /// Theirs come back by
     /// recompiling the project, which costs far
     /// more than a dependency reinstall, so nobody should find them deleted without
@@ -278,6 +279,7 @@ pub fn get_all_adapters() -> Vec<Box<dyn PackageManager>> {
         Box::new(stack::Stack),
         Box::new(cabal::Cabal),
         Box::new(sbt::Sbt),
+        Box::new(nx_turbo::NxTurbo),
         Box::new(platformio::PlatformIo),
     ]
 }
@@ -349,6 +351,9 @@ fn opt_in_enabled() -> &'static [String] {
                 if r.settings.enable_sbt {
                     names.push("sbt".to_string());
                 }
+                if r.settings.enable_nx_turbo {
+                    names.push("nx_turbo".to_string());
+                }
                 if r.settings.enable_platformio {
                     names.push("platformio".to_string());
                 }
@@ -398,7 +403,10 @@ pub fn is_adapter_name(name: &str) -> bool {
 /// registered. A new adapter that is not added to a group would silently vanish from
 /// the picker, which is the one place a user goes to find it.
 pub const ADAPTER_GROUPS: &[(&str, &[&str])] = &[
-    ("JavaScript", &["npm", "pnpm", "yarn", "bun", "deno"]),
+    (
+        "JavaScript",
+        &["npm", "pnpm", "yarn", "bun", "deno", "nx_turbo"],
+    ),
     (
         "Python",
         &["uv", "poetry", "pdm", "pipenv", "venv", "pycache", "pixi"],
@@ -1708,7 +1716,7 @@ pub(crate) fn python_runtime_available(tag: &str) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-const NO_RESTORE_BINARY: [&str; 19] = [
+const NO_RESTORE_BINARY: [&str; 20] = [
     "venv",
     "gradle",
     "maven",
@@ -1727,6 +1735,7 @@ const NO_RESTORE_BINARY: [&str; 19] = [
     "stack",
     "cabal",
     "sbt",
+    "nx_turbo",
     "platformio",
 ];
 
@@ -1942,6 +1951,7 @@ mod tests {
                 "gradle",
                 "maven",
                 "mix_build",
+                "nx_turbo",
                 "platformio",
                 "sbt",
                 "stack",

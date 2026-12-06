@@ -210,7 +210,7 @@ prints the short version, `devp help <command>` is equivalent to `--help`.
   4. Pre-verifies required package manager binaries (`npm`, `pnpm`, `uv`, `cargo`, `go`, etc.).
   5. Calculates reclaimable disk space and launches interactive selection TUI (unless `-y` is passed). The mouse works there too: a click moves the cursor to a row, a double click toggles its mark (the same as `Space`), and the wheel moves the cursor three rows at a time. See `DEV_PRUNE_NO_MOUSE` under `devp status`.
   6. Enforces two-tier lockfile safety with configurable command timeout (`command_timeout_secs`).
-  7. Safely removes the directories each matching adapter owns (`node_modules`, `.venv`, `vendor`, `Pods` and the rest — one set per package manager, thirty-seven of them).
+  7. Safely removes the directories each matching adapter owns (`node_modules`, `.venv`, `vendor`, `Pods` and the rest — one set per package manager, thirty-eight of them).
   8. Only with `cache_auto_trim` on: after the prune, empties the Go build cache or the ccache cache if it is over `cache_limit_gib` ([details](#7-devp-caches---volume-volume---json--devp-caches-clear-manager)). `--dry-run` lists what it would empty and clears nothing. With `--json` the document gains a `cache_trim` key (see below).
 
   **A targeted run confirms first.** `devp run <path>` prunes that one repository
@@ -260,7 +260,7 @@ prints the short version, `devp help <command>` is equivalent to `--help`.
   `pdm`, `pipenv`, `pixi`, `go`, `composer`, `bundler`, `cocoapods`, `mix`,
   `terraform` — plus `cargo`, `gradle`, `maven`, `swift`, `dart`, `mix_build`, `vcpkg`,
   `cmake_build`, `dotnet_build`, `godot`, `unity`, `unreal`, `defold`, `cocos`, `zig`,
-  `stack`, `cabal`, `sbt` and `platformio`, which are opt-in (see below). An unrecognised name is an error
+  `stack`, `cabal`, `sbt`, `nx_turbo` and `platformio`, which are opt-in (see below). An unrecognised name is an error
   listing the valid ones rather than a silently empty pass, and `--only` and `--skip`
   cannot be combined. A name listed in `disabled_adapters` is gone from that set
   entirely, and `--only <that name>` prunes nothing.
@@ -290,14 +290,15 @@ prints the short version, `devp help <command>` is equivalent to `--help`.
 
   **Cargo, Gradle, Maven, SwiftPM, Dart, Mix's build tree, vcpkg, CMake's build tree,
   .NET's `bin/`+`obj/`, the game-engine caches (Godot, Unity, Unreal, Defold, Cocos
-  Creator), Zig, Haskell's Stack and Cabal trees, sbt and PlatformIO are opt-in adapters.**
+  Creator), Zig, Haskell's Stack and Cabal trees, sbt, the Nx and Turborepo task
+  caches and PlatformIO are opt-in adapters.**
   `devp config set enable_cargo true` / `enable_gradle true` /
   `enable_maven true` / `enable_swift true` / `enable_dart true` /
   `enable_mix_build true` / `enable_vcpkg true` / `enable_cmake_build true` /
   `enable_dotnet_build true` / `enable_godot true` / `enable_unity true` /
   `enable_unreal true` / `enable_defold true` / `enable_cocos true` /
   `enable_zig true` / `enable_stack true` / `enable_cabal true` /
-  `enable_sbt true` / `enable_platformio true` turns each on; until then the adapter is
+  `enable_sbt true` / `enable_nx_turbo true` / `enable_platformio true` turns each on; until then the adapter is
   invisible everywhere — `status`, `run`, `--only cargo` all behave as if it did not
   exist. They are off by default because of what it costs to get their directories back,
   not because of any doubt that they come back: `target/`, `build/`, `.gradle/`,
@@ -356,7 +357,19 @@ prints the short version, `devp help <command>` is equivalent to `--help`.
   that carries at least one setting (or whose `project/build.properties` pins
   `sbt.version`); sub-project `target/` trees are not walked for, and a Maven or
   Gradle build in the same repository keeps its own `target/`/`build/` because each
-  directory is claimed once, by the first adapter that owns it. `platformio` claims
+  directory is claimed once, by the first adapter that owns it. `nx_turbo` is the one
+  adapter here that claims a task cache rather than a compiler's output: `.nx/cache` and
+  `.nx/workspace-data` beside an `nx.json`, and `.turbo/cache` beside a `turbo.json` or
+  `turbo.jsonc`, all of which the next `nx <target>` or `turbo run <task>` refills by
+  running the tasks again. The config file has to be tracked in git, a JavaScript
+  lockfile (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lockb` or `bun.lock`) has to sit
+  beside it, and no file under a claimed directory may be tracked; a git that cannot
+  answer refuses too. Only those three directories are claimed:
+  everything else under `.nx/` or `.turbo/` (`.nx/installation`, `.turbo/config.json`)
+  is left alone, symlinked
+  directories are skipped, and build output such as `dist/` is not part of it. Neither
+  `nx` nor `turbo` needs to be installed, and nothing is executed during the proof.
+  `platformio` claims
   `.pio/build/` beside a `platformio.ini`, and `.pio/libdeps/` too only when that file
   declares `lib_deps`; `.pio/` itself and the legacy `.pioenvs/`/`.piolibdeps/` are
   never claimed. It asks Git two questions and refuses when either answer is no or
@@ -773,8 +786,9 @@ Also takes `--except <MANAGERS>` with `all`, and a comma-separated list as the t
     | `enable_stack` | `false` | Turn on the opt-in Haskell Stack adapter (`.stack-work/` beside a `stack.yaml` that names its `resolver:` or `snapshot:`; the next `stack build` compiles it again) |
     | `enable_cabal` | `false` | Turn on the opt-in Haskell Cabal adapter (`dist-newstyle/` beside a `cabal.project` declaring its `packages`; a lone `*.cabal` file is never claimed; the next `cabal build` compiles it again) |
     | `enable_sbt` | `false` | Turn on the opt-in sbt adapter (`target/` and `project/target/` beside a `build.sbt` carrying a setting, or whose `project/build.properties` pins `sbt.version`; the next `sbt compile` writes both again) |
+    | `enable_nx_turbo` | `false` | Turn on the opt-in Nx and Turborepo adapter (`.nx/cache`, `.nx/workspace-data` beside a git-tracked `nx.json`, and `.turbo/cache` beside a git-tracked `turbo.json` or `turbo.jsonc`, with a JavaScript lockfile beside the config file; refused when anything under them is tracked; everything else under `.nx/` and `.turbo/` is left alone; the next `nx <target>` or `turbo run <task>` recomputes whatever the cache used to answer) |
     | `enable_platformio` | `false` | Turn on the opt-in PlatformIO adapter (`.pio/build/` beside a Git-tracked `platformio.ini`, plus `.pio/libdeps/` when it declares `lib_deps`; never `.pio/` as a whole; the next `pio run` writes them again) |
-    | `build_idle_days` | `45` | Extra idle threshold for the opt-in build adapters (cargo, gradle, maven, swift, dart, mix_build, vcpkg, cmake_build, dotnet_build, godot, unity, unreal, defold, cocos, zig, stack, cabal, sbt, platformio), applied as `max(build_idle_days, idle_days)` |
+    | `build_idle_days` | `45` | Extra idle threshold for the opt-in build adapters (cargo, gradle, maven, swift, dart, mix_build, vcpkg, cmake_build, dotnet_build, godot, unity, unreal, defold, cocos, zig, stack, cabal, sbt, nx_turbo, platformio), applied as `max(build_idle_days, idle_days)` |
 
     **Shared download caches** — One key, because the cap only ever marks — the clearing is a command you type.
 
@@ -827,13 +841,13 @@ Also takes `--except <MANAGERS>` with `all`, and a comma-separated list as the t
   - `config show [--update]`: View all configuration values or force global update.
 
     It ends with whatever the first run recommends and this machine has not taken yet,
-    in two tiers. **Recommended** is the nineteen adapters and build trees that are off by
+    in two tiers. **Recommended** is the twenty adapters and build trees that are off by
     default because they are not universally wanted, not because they are risky —
     `enable_cargo`, `enable_gradle`, `enable_maven`, `enable_swift`, `enable_dart`,
     `enable_mix_build`, `enable_vcpkg`, `enable_cmake_build`,
     `enable_dotnet_build`, `enable_godot`, `enable_unity`, `enable_unreal`,
     `enable_defold`, `enable_cocos`, `enable_zig`, `enable_stack`, `enable_cabal`,
-    `enable_sbt`, `enable_platformio` — plus `cache_max_gb`,
+    `enable_sbt`, `enable_nx_turbo`, `enable_platformio` — plus `cache_max_gb`,
     suggested as `default=10`. **Recommended, with one thing to know first** is
     `allow_manifest_rewrite` alone, printed with the reason it is in a tier of its own.
     Nothing outstanding prints nothing.
@@ -1987,7 +2001,7 @@ See [Background Automation](BACKGROUND_AUTOMATION.md) for the full decision flow
 ### 15. `devp stats [--json]`
 - **Description**: What dev-prune has actually done for you, as opposed to what it could do next. Lifetime space reclaimed, how much has been emptied out of package-manager caches, how many prune passes there have been, the most recent pass and how to undo it, the last ten passes, the ten repositories that have given back the most, which package managers those reclaims came from, and how many of the passes you typed yourself. Read-only — it touches the registry and the prune log, and nothing else.
 - **Three space figures, not one**: `Space reclaimed` is what pruning gave back, `Caches emptied` is what [`devp caches clear <manager>`](#devp-caches-clear-manager---over-cap---unused---dry-run---yes---json) gave back, and `Containers cleared` is what [`devp caches clear <engine>`](#devp-caches-clear-engine---dry-run---yes---json) gave back. They are never added together, because they do not cost the same to undo: one reinstall in one repository, a download in every project on the machine, and a pull of the whole layer stack. `Caches emptied` counts from **1.9.0** and `Containers cleared` from **1.17.0**; a machine that did either before upgrading starts that figure at zero.
-- **`By package manager`**: which of the thirty-seven adapters is actually earning its keep, ranked by lifetime bytes with the directory count beside it. Pruning only — emptying a cache is not a prune pass and never enters the log this is summed from, so the figures here do not add up to `Caches emptied` or to the lifetime total above, and the section says so under itself rather than letting the arithmetic look broken.
+- **`By package manager`**: which of the thirty-eight adapters is actually earning its keep, ranked by lifetime bytes with the directory count beside it. Pruning only — emptying a cache is not a prune pass and never enters the log this is summed from, so the figures here do not add up to `Caches emptied` or to the lifetime total above, and the section says so under itself rather than letting the arithmetic look broken.
 - **`How passes start`**: the same bytes split by what started the pass — `manual`, `scheduled` or `dashboard` — with each one's share. All three print even at zero, because a `scheduled` line reading zero passes is the answer to "is the daemon doing anything", and a section that hid its empty rows would delete exactly that answer. When it does read zero, the report points at `devp status daemon`.
 - **Why it is separate from `status`**: [`devp status`](#6-devp-status---top-n---drift---json) answers "what can I reclaim right now". Folding a history report into it would put a screen of the past above the list people open it for.
 - **When a number here raises a question**, [`devp history`](#20-devp-history---pass-n---limit-n---all---scores---json---export-path) answers it: this report says ten passes freed 27 GiB, that one says which pass, started by what, and every directory it took.
@@ -2061,7 +2075,7 @@ See [Background Automation](BACKGROUND_AUTOMATION.md) for the full decision flow
   - **Guaranteed by the code** — the seven [safety invariants](SAFETY_INVARIANTS.md) plus the two questions asked as often as any of them: there is no telemetry endpoint, and build output is never deleted. These rows read the same on every machine. None of them has a setting or a flag behind it, and a build where one did not hold would be a bug, not a configuration.
   - **On this machine** — read live: whether the scheduler is installed, whether the Git hooks register repositories on their own, how many repositories are registered, the idle window, the managed binary's path, and the settings that widen what may happen without you asking.
   - **Binaries on this machine** — **every** copy of `dev-prune`, `devp` and `devpw` on this machine, not only the managed ones: everything on `PATH`, plus the install directory of every channel dev-prune knows about, whether or not that directory is still on `PATH`. The one currently running is marked and listed first. Each row carries the version it was built as, the package manager that put it there, its SHA-256 and a VirusTotal lookup URL for that digest. The version is read out of the file rather than by running it, so it is blank for anything built before 1.17.0; the newest copy is marked `(latest release)` when a release check has confirmed that is the newest release, and `(newest here)` when it is only the highest version on this machine. This exists because an antivirus judges the bytes on your disk, not the asset on a release page, so the only digest worth showing you is your own — and on a machine that has both a `cargo install` and an installer run, "your own" is several files of different ages. The links are lookups by hash: the digest is computed locally, the URL is printed rather than fetched, and no file is uploaded anywhere. A digest the service has never seen returns *not found*, which means unscanned — not clean. On Windows `dev-prune.exe` and `devp.exe` as shipped are one file under two names and share a digest on purpose; `devpw.exe`, the console-free build the scheduler runs, is a separate `[[bin]]` target and legitimately differs. A copy installed from a release matches the `.sha256` published beside the asset and the per-file `.zip.contents.sha256` manifest; one built by `cargo install` was compiled locally and matches nothing published. Shims are not listed — npm's `.cmd` and `.ps1` wrappers are text files that run the real executable, and a digest for one would compare against nothing. Nothing found is ever executed, only hashed. More than one copy is not a fault; [`devp uninstall`](#14-devp-uninstall---deep) lists them with the command that removes each.
-- **The three settings that widen anything** are named individually rather than summed into a grade: `require_confirmation` set to `false`, `allow_manifest_rewrite`, and any [opt-in adapter](#5-devp-run-target_path) (`enable_cargo`, `enable_gradle`, `enable_maven`, `enable_swift`, `enable_dart`, `enable_mix_build`, `enable_vcpkg`, `enable_cmake_build`, `enable_dotnet_build`, `enable_godot`, `enable_unity`, `enable_unreal`, `enable_defold`, `enable_cocos`, `enable_zig`, `enable_stack`, `enable_cabal`, `enable_sbt`, `enable_platformio`) — the only ones that make a *build tree* deletable. Each was switched on deliberately; [`devp config show`](#8-devp-config-action) has all of them and `devp config set <key> <value>` puts one back.
+- **The three settings that widen anything** are named individually rather than summed into a grade: `require_confirmation` set to `false`, `allow_manifest_rewrite`, and any [opt-in adapter](#5-devp-run-target_path) (`enable_cargo`, `enable_gradle`, `enable_maven`, `enable_swift`, `enable_dart`, `enable_mix_build`, `enable_vcpkg`, `enable_cmake_build`, `enable_dotnet_build`, `enable_godot`, `enable_unity`, `enable_unreal`, `enable_defold`, `enable_cocos`, `enable_zig`, `enable_stack`, `enable_cabal`, `enable_sbt`, `enable_nx_turbo`, `enable_platformio`) — the only ones that make a *build tree* deletable. Each was switched on deliberately; [`devp config show`](#8-devp-config-action) has all of them and `devp config set <key> <value>` puts one back.
 - **No letter grade, on purpose**: `trust level: MEDIUM` tells nobody which switch to look at. The report lists the switches.
 - **Row marks**: `+` guaranteed or safe, `!` widened, blank for a neutral fact (a path, a count).
 - **Flags**:

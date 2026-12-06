@@ -245,6 +245,31 @@ const ECOSYSTEMS = [
         ),
         restore: <code>deno install</code>,
       },
+      {
+        name: "Nx / Turborepo (opt-in)",
+        detect: (
+          <>
+            <code>nx.json</code>, <code>turbo.json</code>
+          </>
+        ),
+        deletes: (
+          <>
+            <code>.nx/cache</code>, <code>.nx/workspace-data</code>,{" "}
+            <code>.turbo/cache</code>
+          </>
+        ),
+        verify: (
+          <>
+            the config file is tracked in git, a JavaScript lockfile is
+            present, and nothing under the cache is tracked
+          </>
+        ),
+        restore: (
+          <>
+            next <code>nx</code> or <code>turbo run</code>
+          </>
+        ),
+      },
     ],
     tieBreak: (
       <>
@@ -259,7 +284,11 @@ const ECOSYSTEMS = [
         <code>package-lock.json</code> genuinely uses both tools. It takes{" "}
         <code>vendor/</code> only when the Deno config asked for one — Go and
         Composer use that name for something else entirely — and the shared{" "}
-        <code>node_modules</code> is still counted and deleted once.
+        <code>node_modules</code> is still counted and deleted once. The Nx and
+        Turborepo task caches are off until you run{" "}
+        <code>devp config set enable_nx_turbo true</code>: they come back by
+        running the tasks again, not by downloading, so they wait for{" "}
+        <code>build_idle_days</code> like the build trees do.
       </>
     ),
     restore: (
@@ -1404,7 +1433,7 @@ Notes you should rely on, not work around:
                 touched in a while and deletes what their package managers can
                 rebuild — <code>node_modules</code>, <code>.venv</code>,{" "}
                 <code>target</code>, <code>vendor</code> and the rest, across
-                thirty-seven adapters from npm and pip to Composer, Bundler,
+                thirty-eight adapters from npm and pip to Composer, Bundler,
                 Mix, CocoaPods, Terraform and Python's <code>__pycache__</code>. Nothing is deleted until the
                 package manager itself confirms a lockfile can restore it.
                 Verification is not a flag you can turn off.
@@ -2130,7 +2159,7 @@ Notes you should rely on, not work around:
           <div className="container">
             <div className="section-header">
               <h2 className="section-title">
-                Thirty-seven adapters.{" "}
+                Thirty-eight adapters.{" "}
                 <span className="gradient-text">
                   Any number per repository.
                 </span>
@@ -2180,7 +2209,7 @@ Notes you should rely on, not work around:
             <div className="info-card eco-contribute">
               <h3>
                 <Puzzle size={18} /> Thirty-eight would be better than
-                thirty-seven
+                thirty-eight
               </h3>
               <p>
                 Adding a manager is deliberately small: implement one{" "}
@@ -3226,7 +3255,7 @@ Notes you should rely on, not work around:
                 the exclusion still wins and the declaration then never runs
                 — <code>devp doctor</code> says so rather than letting it pass
                 quietly. The
-                nineteen exceptions are opt-in and say so —{" "}
+                twenty exceptions are opt-in and say so —{" "}
                 <code>devp config set enable_cargo true</code> (
                 <code>target/</code>), <code>enable_gradle</code> (
                 <code>build/</code>, <code>.gradle/</code>),{" "}
@@ -3255,7 +3284,9 @@ Notes you should rely on, not work around:
                 <code>enable_stack</code> (<code>.stack-work/</code>),{" "}
                 <code>enable_cabal</code> (<code>dist-newstyle/</code>),{" "}
                 <code>enable_sbt</code> (<code>target/</code>+
-                <code>project/target/</code>) and{" "}
+                <code>project/target/</code>),{" "}
+                <code>enable_nx_turbo</code> (<code>.nx/cache</code>,{" "}
+                <code>.nx/workspace-data</code>, <code>.turbo/cache</code>),{" "}
                 <code>enable_platformio</code> (<code>.pio/build/</code>, and{" "}
                 <code>.pio/libdeps/</code> when <code>lib_deps</code> is
                 declared) — whose

@@ -1041,6 +1041,7 @@ fn opt_in_adapters(registry: &Registry) -> Vec<&'static str> {
         ("stack", s.enable_stack),
         ("cabal", s.enable_cabal),
         ("sbt", s.enable_sbt),
+        ("nx_turbo", s.enable_nx_turbo),
         ("platformio", s.enable_platformio),
     ]
     .into_iter()

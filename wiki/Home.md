@@ -6,7 +6,7 @@
 
 **Universal, lockfile-safe workspace pruner.** Reclaims disk space from idle Git
 repositories by deleting dependency and build directories a lockfile can rebuild —
-`node_modules`, `.venv`, `target`, `vendor` and whatever else its thirty-seven
+`node_modules`, `.venv`, `target`, `vendor` and whatever else its thirty-eight
 supported package managers own — and refuses to delete anything it cannot prove is
 recoverable.
 

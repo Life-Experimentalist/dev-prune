@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`devp config set enable_nx_turbo true`** lets dev-prune clean the Nx and Turborepo task
+  caches in idle monorepos: `.nx/cache` and `.nx/workspace-data` beside an `nx.json`, and
+  `.turbo/cache` beside a `turbo.json` or `turbo.jsonc`. They keep growing with every task a
+  monorepo runs, and the next `nx <target>` or `turbo run <task>` refills them. Because getting them back means running the tasks again rather than
+  downloading, the adapter ships switched off and waits for `build_idle_days` (45 by
+  default), like the other opt-in build adapters. `devp run --dry-run` names it when a
+  repository uses either tool and it is off. See
+  [Opt-in build adapters](docs/OPT_IN_BUILD_ADAPTERS.md#monorepo-task-caches).
+  - Nothing is claimed unless the config file is tracked in git, a JavaScript lockfile
+    sits beside the config file, and no file under the cache directories is tracked. If git
+    cannot answer, the repository is skipped.
+  - Only those three directories are claimed. Anything else under `.nx/` or `.turbo/`
+    (`.nx/installation`, `.turbo/config.json` and so on) is never touched, and neither is
+    any build output such as `dist/`.
+  - Neither `nx` nor `turbo` has to be installed, and nothing is executed to prove the
+    cache can come back.
 - **`devp config set enable_platformio true`** lets dev-prune clean the build and library
   trees of idle PlatformIO projects: `.pio/build` beside a `platformio.ini`, and
   `.pio/libdeps` too when that file declares `lib_deps`. Firmware projects rebuild from
@@ -73,7 +89,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### For contributors
 
-- `src/adapters/tooling.rs` holds the one table of what each of the 37 adapters needs on
+- `src/adapters/tooling.rs` holds the one table of what each of the 38 adapters needs on
   `PATH`. The lookup is a pure function over a list of directories and `PATHEXT`, so tests use
   a temporary directory of stub executables instead of the real environment.
 
