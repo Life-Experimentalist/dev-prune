@@ -85,6 +85,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   over-limit cache when the scheduler's `devpw.exe` is older than this release. They now
   name the version it runs and point at `devp update --install`.
 
+### For contributors
+
+- New `src/pager.rs` captures stdout to a scratch file for the length of a report and opens it
+  in a full-screen view when it does not fit. `wants_paging` decides per command, and
+  `DEV_PRUNE_NO_TUI` turns it off. A command that asks a question or draws its own view pauses
+  the capture through `pager::paused`.
+- New `src/skillpack.rs` holds the skill as a versioned file set with a manifest of SHA-256
+  hashes. `setup::maintain_installed` calls it for every root. The skill files are embedded
+  from `.agents/skills/dev-prune/`, and `Cargo.toml` `include` now ships the whole directory.
+- New `src/scheduler_log.rs` writes `scheduler.log` and `last-scheduled-pass.json`. New
+  `src/links.rs` writes terminal hyperlinks (OSC 8) only to terminals known to draw them.
+  New `src/changelog.rs` reads one version's headlines for `build.rs`, and stops at
+  `### For contributors`, so this subsection never reaches the first-run screen.
+- `DEV_PRUNE_HOME` overrides the home directory used to find agent skill directories,
+  because `dirs::home_dir` ignores `HOME` and `USERPROFILE` on Windows. Tests use it, and
+  nothing else reads it.
+- `tests/uninstall_test.rs` needs the cargo target directory to be named `target`: the sweep's
+  development-build guard recognises the test binary by that path component, so a renamed
+  `CARGO_TARGET_DIR` makes `the_sweep_never_touches_a_development_build` delete the build
+  under test.
+
 ## [1.24.0] - 2026-11-15
 
 ### Added

@@ -298,7 +298,8 @@ jobs:
         run: |
           npm install --no-save --no-package-lock mermaid@11 jsdom
           node scripts/check-mermaid.mjs README.md docs/*.md docs/*/*.md \
-            wiki/*.md .agents/skills/dev-prune/SKILL.md
+            wiki/*.md .agents/skills/dev-prune/SKILL.md \
+            .agents/skills/dev-prune/references/*.md
       # Markdown cannot read Cargo.toml, so the docs that restate the MSRV are checked
       # against `rust-version` instead of trusted to keep up with it.
       - name: Docs agree with Cargo.toml's rust-version
