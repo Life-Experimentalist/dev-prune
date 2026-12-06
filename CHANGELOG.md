@@ -72,7 +72,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### For contributors
 
-- `src/adapters/tooling.rs` holds the one table of what each of the 36 adapters needs on
+- `src/adapters/tooling.rs` holds the one table of what each of the 37 adapters needs on
   `PATH`. The lookup is a pure function over a list of directories and `PATHEXT`, so tests use
   a temporary directory of stub executables instead of the real environment.
 
