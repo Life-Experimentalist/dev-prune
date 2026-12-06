@@ -39,6 +39,7 @@ pub fn run(status_only: bool) -> Result<()> {
     output::print_info("Remove all of it again with `devp uninstall`.");
 
     setup::offer_vscode_extension();
+    crate::commands::trust::offer_during_setup(&registry);
 
     // Installing dev-prune tracks nothing on its own, and a first-time user who stops here
     // gets an empty `devp status` with no hint about why. The installer scripts say this

@@ -624,7 +624,13 @@ fn run_status_loop(
 ) -> Result<()> {
     loop {
         app.pump_details();
-        terminal.draw(|frame| render_ui(frame, app))?;
+        let linked = crate::links::stdout_draws_links();
+        terminal.draw(|frame| {
+            render_ui(frame, app);
+            if linked {
+                crate::links::link_credit_cells(frame.buffer_mut());
+            }
+        })?;
 
         if event::poll(Duration::from_millis(100))?
             && let Event::Key(key) = event::read()?

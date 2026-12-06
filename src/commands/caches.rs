@@ -1020,6 +1020,78 @@ fn apply_caps(reports: &mut [CacheReport], caps: &BTreeMap<String, u64>) {
     }
 }
 
+/// Whether any `cache_max_gb` entry covers `manager`, by name or through the default.
+pub(crate) fn is_capped(caps: &BTreeMap<String, u64>, manager: &str) -> bool {
+    caps.contains_key(manager) || caps.contains_key(constants::CACHE_CAP_DEFAULT_KEY)
+}
+
+/// Managers holding more than [`constants::LARGE_UNCAPPED_CACHE_GIB`] that no ceiling
+/// covers, biggest first, with what each holds.
+///
+/// Per-manager caps are easy to never hear about: a Go build cache passed 120 GiB on a
+/// machine where one setting would have marked it. Only managers dev-prune can empty
+/// are named, because a cap on one it merely reports marks a row and offers nothing.
+fn large_uncapped(
+    reports: &[CacheReport],
+    caps: &BTreeMap<String, u64>,
+) -> Vec<(&'static str, u64)> {
+    let mut found: Vec<(&'static str, u64)> = manager_totals(reports)
+        .into_iter()
+        .map(|(manager, (bytes, _))| (manager, bytes))
+        .filter(|&(manager, bytes)| {
+            past_limit(bytes, constants::LARGE_UNCAPPED_CACHE_GIB)
+                && !is_capped(caps, manager)
+                && reports
+                    .iter()
+                    .any(|r| r.manager == manager && !matches!(r.clear, Clear::Manual { .. }))
+        })
+        .collect();
+    found.sort_by_key(|&(_, bytes)| std::cmp::Reverse(bytes));
+    found
+}
+
+/// The command that adds the recommended ceiling for each of `managers` and keeps every
+/// ceiling already set. `config set` replaces the whole list, so the command carries it.
+pub(crate) fn cap_command(caps: &BTreeMap<String, u64>, managers: &[&str]) -> String {
+    let mut next = caps.clone();
+    for manager in managers {
+        next.insert((*manager).to_string(), constants::RECOMMENDED_CACHE_MAX_GB);
+    }
+    format!(
+        "devp config set cache_max_gb \"{}\"",
+        crate::commands::config::format_cache_caps(&next)
+    )
+}
+
+/// Close the report with the command for a large cache nothing has a ceiling on.
+fn print_cap_suggestion(reports: &[CacheReport]) {
+    let Ok(registry) = crate::config::Registry::load() else {
+        return;
+    };
+    let settings = registry.settings;
+    if !settings.recommendations {
+        return;
+    }
+    let large = large_uncapped(reports, &settings.cache_max_gb);
+    if large.is_empty() {
+        return;
+    }
+    println!();
+    for (manager, bytes) in &large {
+        output::print_info(&format!(
+            "{manager} holds {} and no `cache_max_gb` entry covers it.",
+            output::format_bytes(*bytes)
+        ));
+    }
+    let managers: Vec<&str> = large.iter().map(|&(manager, _)| manager).collect();
+    output::print_info(&format!(
+        "A cap deletes nothing by itself: this report marks a cache once it is over, and \
+         `devp caches clear --over-cap all` empties the marked ones. To set {} GB:",
+        constants::RECOMMENDED_CACHE_MAX_GB
+    ));
+    println!("    {}", cap_command(&settings.cache_max_gb, &managers));
+}
+
 /// `(cache_auto_trim, cache_limit_gib)`, or the defaults when the registry cannot be read.
 ///
 /// Same reasoning as [`caps`]: a preference that will not load is no reason to refuse
@@ -2211,6 +2283,8 @@ fn print_report(reports: &[CacheReport], deps: Option<&Dependents>, volume: Opti
         );
     }
 
+    print_cap_suggestion(reports);
+
     if reports.iter().any(|r| r.dependents == Some(0)) {
         println!();
         output::print_info(
@@ -2641,7 +2715,8 @@ pub fn run_clear(
     // Before either output path, so both credit it. Everything above this line has
     // already returned — a dry run never reaches here, and neither does a
     // declined confirmation.
-    record_cache_clear(outcomes.iter().map(ClearOutcome::freed).sum());
+    let freed: u64 = outcomes.iter().map(ClearOutcome::freed).sum();
+    record_cache_clear(freed);
 
     if json_output {
         json::emit(&json::caches_clear_document(&outcomes, &kept))?;
@@ -2658,6 +2733,16 @@ pub fn run_clear(
             output::plural(failed, "cache", "caches")
         );
     }
+    crate::commands::star::suggest_after_freeing(
+        freed,
+        crate::config::Registry::load().is_ok_and(|r| r.settings.recommendations),
+        crate::commands::trust::Invocation {
+            json: json_output,
+            yes,
+            dry_run,
+            ..Default::default()
+        },
+    );
     Ok(())
 }
 
@@ -3468,6 +3553,43 @@ mod tests {
             dependents: None,
             extra_args: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_large_cache_with_no_ceiling_over_it_is_the_one_suggested() {
+        let reports = [
+            row("go", "build cache", 121),
+            row("go", "module cache", 4),
+            row("npm", "cache", 30),
+            row("uv", "cache", 6),
+            CacheReport {
+                clear: Clear::Manual { why: "x" },
+                ..row("maven", "repository", 90)
+            },
+        ];
+        let none = BTreeMap::new();
+        let gib = constants::BYTES_PER_GIB;
+        assert_eq!(
+            large_uncapped(&reports, &none),
+            vec![("go", 125 * gib), ("npm", 30 * gib)]
+        );
+
+        let named = BTreeMap::from([("go".to_string(), 5)]);
+        assert_eq!(large_uncapped(&reports, &named), vec![("npm", 30 * gib)]);
+
+        let everything = BTreeMap::from([(constants::CACHE_CAP_DEFAULT_KEY.to_string(), 10)]);
+        assert!(large_uncapped(&reports, &everything).is_empty());
+    }
+
+    #[test]
+    fn the_suggested_command_keeps_the_ceilings_already_set() {
+        // `config set` writes the whole list, so a command naming only the new entry
+        // would delete the others.
+        let caps = BTreeMap::from([("npm".to_string(), 4)]);
+        assert_eq!(
+            cap_command(&caps, &["go"]),
+            "devp config set cache_max_gb \"go=10,npm=4\""
+        );
     }
 
     /// A count for every manager named, and nothing for the rest.

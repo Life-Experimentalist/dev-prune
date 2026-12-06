@@ -205,6 +205,10 @@ pub const RECOMMENDED_CACHE_MAX_GB: u64 = 10;
 /// what it does without a legend.
 pub const CACHE_CAP_DEFAULT_KEY: &str = "default";
 
+/// A size in gigabytes typed without a unit that is probably meant as megabytes, from
+/// this value up. Writing `G` after it settles the question.
+pub const CACHE_SIZE_LOOKS_LIKE_MB: u64 = 500;
+
 /// What the first run suggests for `cache_max_gb`.
 ///
 /// [`RECOMMENDED_CACHE_MAX_GB`] written out, because the suggestion table holds
@@ -1185,3 +1189,97 @@ pub const FAILURES_LISTED: usize = 5;
 /// Created in the temp directory, and gone as soon as the pager closes (Windows deletes it
 /// on close, Unix unlinks it at once) so a crash leaves nothing behind.
 pub const PAGER_SCRATCH_PREFIX: &str = "devp-page-";
+
+/// Said under the machine rows of the trust report, so the two marks explain themselves.
+/// `*` replaced `!`, which read as something having gone wrong when it meant a choice.
+pub const TRUST_LEGEND: &str = "✓ working or safe   * you changed this: dev-prune may do more";
+
+/// Whose account a repository Git refuses on ownership belongs to, as a person would say
+/// it. "Usually" because only the mismatch is known, not whose the other account was.
+#[cfg(windows)]
+pub const GIT_OTHER_ACCOUNT: &str =
+    "another Windows account, usually your old one from before a reset or a new laptop";
+#[cfg(not(windows))]
+pub const GIT_OTHER_ACCOUNT: &str =
+    "another user account, usually one from before a reinstall or a new machine";
+
+/// What saying yes to the ownership question does, shown under the list it applies to.
+pub const GIT_OWNERSHIP_EFFECT: &str = "Saying yes adds only the folders listed above to git's \
+     global `safe.directory` list. It affects every tool on this machine that uses Git, not only \
+     dev-prune. Nothing inside the folders changes.";
+
+/// How to take one of those entries back.
+pub const GIT_OWNERSHIP_UNDO: &str =
+    "Undo one with:  git config --global --unset-all safe.directory <path>";
+
+/// The command that shows the refused repositories and asks about them.
+pub const FIX_OWNERSHIP_COMMAND: &str = "devp trust --fix-ownership";
+
+/// The same without the question, for a caller that has already put it to the user.
+pub const FIX_OWNERSHIP_YES_COMMAND: &str = "devp trust --fix-ownership --yes";
+
+/// Marker file in the config directory recording that the star line has had its one turn
+/// on this machine.
+pub const STAR_MARKER: &str = "star-suggested";
+
+/// The one time dev-prune asks for anything, printed in front of [`REPO_URL`].
+pub const STAR_SUGGESTION: &str =
+    "If dev-prune was useful, a star on GitHub helps other people find it:";
+
+/// A package manager's caches past this many gibibytes, with no `cache_max_gb` entry over
+/// them, are worth telling somebody about.
+pub const LARGE_UNCAPPED_CACHE_GIB: u64 = 20;
+
+/// Shown on the suggestions screen when detection had no repository to look at.
+pub const NOTHING_TO_DETECT: &str = "No repositories are registered yet, so no build tool \
+is switched on. Space turns one on; `devp config recommended --detected` adds the ones \
+your repositories use once they are registered.";
+
+/// The credit's address as [`ATTRIBUTION_LINE`] spells it, so the part of the line that
+/// is an address can be found again and linked.
+pub const ATTRIBUTION_REPO: &str = "github.com/Life-Experimentalist/dev-prune";
+
+/// The author's page, reached through a relay on the project site so this address keeps
+/// working if the portfolio itself ever moves. The relay is `site/public/portfolio/`.
+pub const PORTFOLIO_URL: &str = "https://devprune.vkrishna04.me/portfolio/";
+
+/// The crate's page on crates.io.
+pub const CRATES_URL: &str = "https://crates.io/crates/dev-prune";
+
+/// The package's page on PyPI.
+pub const PYPI_URL: &str = "https://pypi.org/project/dev-prune/";
+
+/// The package's page on npm.
+pub const NPM_URL: &str = "https://www.npmjs.com/package/dev-prune";
+
+/// The repository behind [`HOMEBREW_TAP`], which `brew tap` expects to be called
+/// `homebrew-tap`.
+pub const HOMEBREW_TAP_URL: &str = "https://github.com/Life-Experimentalist/homebrew-tap";
+
+/// Where one release's notes live. The tag is this, then the version.
+pub const RELEASE_NOTES_URL_PREFIX: &str =
+    "https://github.com/Life-Experimentalist/dev-prune/releases/tag/v";
+
+/// The label of the declaration screen's row that links the repository to star it.
+pub const STAR_ROW_LABEL: &str = "Star it on GitHub";
+
+/// How many of this version's changelog headlines the declaration screen shows.
+pub const HIGHLIGHTS_SHOWN: usize = 5;
+
+/// When set, `0` turns terminal hyperlinks off and anything else turns them on, whatever
+/// the terminal reports. For a terminal that draws links without saying so, or one that
+/// says so and prints the raw sequence.
+pub const ENV_FORCE_HYPERLINK: &str = "FORCE_HYPERLINK";
+
+/// Variables that only a terminal that draws OSC 8 hyperlinks sets: Windows Terminal,
+/// kitty, Konsole and DomTerm.
+pub const HYPERLINK_TERMINAL_MARKERS: &[&str] = &[
+    "WT_SESSION",
+    "KITTY_WINDOW_ID",
+    "KONSOLE_VERSION",
+    "DOMTERM",
+];
+
+/// `TERM_PROGRAM` values of terminals that draw OSC 8 hyperlinks.
+pub const HYPERLINK_TERM_PROGRAMS: &[&str] =
+    &["iTerm.app", "WezTerm", "vscode", "ghostty", "Hyper"];

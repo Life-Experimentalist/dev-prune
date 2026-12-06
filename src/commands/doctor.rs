@@ -60,6 +60,8 @@ enum Repair {
     UnlinkMissing,
     /// Registered repositories whose `.devprune.json` cannot be parsed.
     RepoConfigs,
+    /// Registered repositories Git refuses to open because of their owner on disk.
+    GitOwnership,
 }
 
 /// Tally of everything the report flagged, so the verdict is derived from the same
@@ -295,6 +297,7 @@ fn apply_repairs(f: &Findings, registry: Option<&Registry>) -> Result<()> {
                 }
                 continue;
             }
+            Repair::GitOwnership => ("Git ownership", "run `devp trust --fix-ownership` yourself"),
             Repair::RepoConfigs => {
                 match heal_repo_configs() {
                     Ok(healed) => {
@@ -322,7 +325,11 @@ fn apply_repairs(f: &Findings, registry: Option<&Registry>) -> Result<()> {
         if installs_off
             && matches!(
                 repair,
-                Repair::Twin | Repair::Hooks | Repair::Scheduler | Repair::WindowlessTwin
+                Repair::Twin
+                    | Repair::Hooks
+                    | Repair::Scheduler
+                    | Repair::WindowlessTwin
+                    | Repair::GitOwnership
             )
         {
             skipped(
@@ -341,6 +348,7 @@ fn apply_repairs(f: &Findings, registry: Option<&Registry>) -> Result<()> {
             Repair::Hooks => setup::ensure_hooks(chain),
             Repair::Scheduler => setup::ensure_daemon(interval),
             Repair::WindowlessTwin => crate::commands::update::repair_windowless_twins(),
+            Repair::GitOwnership => repair_git_ownership(registry),
             Repair::UnlinkMissing | Repair::RepoConfigs => unreachable!("handled above"),
         };
         match outcome {
@@ -1386,6 +1394,43 @@ fn check_registry_health(f: &mut Findings, registry: Option<&Registry>) {
             f.fixable_problem(Repair::RepoConfigs);
         }
     }
+
+    // A warning: the repositories are fine and nothing is deleted from them. It is the
+    // usual state after a reset or a move to a new machine, and invisible until said.
+    let refused = crate::commands::trust::repositories_git_refuses(registry);
+    if !refused.is_empty() {
+        f.warn(
+            "Git ownership",
+            &format!(
+                "{}. `{}` lists them and asks",
+                crate::commands::trust::refusal_headline(refused.len()),
+                constants::FIX_OWNERSHIP_COMMAND
+            ),
+        );
+        f.fixable(Repair::GitOwnership);
+    }
+}
+
+/// `--fix` is not the consent this one needs: it widens what every Git tool on the machine
+/// opens, so it shows the list and asks, and without somebody to ask it only says how.
+fn repair_git_ownership(registry: Option<&Registry>) -> setup::Outcome {
+    use crate::commands::trust::{self, Offer};
+    let Some(registry) = registry else {
+        return setup::Outcome::Skipped("the registry could not be read".to_string());
+    };
+    let refused = trust::repositories_git_refuses(registry);
+    if refused.is_empty() {
+        return setup::Outcome::AlreadyPresent;
+    }
+    match trust::offer_ownership_fix(registry, &refused, trust::Invocation::default()) {
+        Offer::NotAsked => setup::Outcome::Skipped(format!(
+            "needs your answer, run `{}`",
+            constants::FIX_OWNERSHIP_COMMAND
+        )),
+        Offer::Declined => setup::Outcome::Skipped("left as it was".to_string()),
+        Offer::Written { failed: 0 } => setup::Outcome::Installed,
+        Offer::Written { failed } => setup::Outcome::Failed(format!("{failed} could not be added")),
+    }
 }
 
 /// What the scheduler's `devpw.exe` is, when it is not this release: `v1.23.1`, or
@@ -1432,12 +1477,28 @@ fn check_cache_limit(f: &mut Findings, registry: Option<&Registry>) {
     } else {
         "`devp config set cache_auto_trim true` lets the scheduled pass empty it".to_string()
     };
+    let caps = &registry.settings.cache_max_gb;
+    let uncapped: Vec<&str> = over
+        .iter()
+        .map(|&(manager, _, _)| manager)
+        .filter(|manager| !crate::commands::caches::is_capped(caps, manager))
+        .collect();
     for (manager, kind, bytes) in over {
         f.note(
             &format!("{manager} {kind}"),
             &format!(
                 "{} is over your {limit} GiB limit; {advice}",
                 output::format_bytes(bytes)
+            ),
+        );
+    }
+    if registry.settings.recommendations && !uncapped.is_empty() {
+        f.note(
+            "cache_max_gb",
+            &format!(
+                "no cap covers {}; `{}` marks it in `devp caches` once it is over",
+                uncapped.join(", "),
+                crate::commands::caches::cap_command(caps, &uncapped)
             ),
         );
     }

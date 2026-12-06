@@ -7,6 +7,7 @@
 // for managing global and per-repo workspace settings.
 
 use anyhow::{Result, bail};
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use crate::config::{PerRepoConfig, Registry, Settings};
@@ -1058,17 +1059,7 @@ const SETTINGS: &[Setting] = &[
         kind: Kind::CacheCaps,
         help: "Per-manager cache size caps in GiB, as `npm=10,uv=10`. Reported by `devp caches`; cleared only by `devp caches clear --over-cap`.",
         plain: "How big one ecosystem's download cache is allowed to get before dev-prune says so. It still never deletes a cache on its own.",
-        get: |s| {
-            if s.cache_max_gb.is_empty() {
-                "(none)".to_string()
-            } else {
-                s.cache_max_gb
-                    .iter()
-                    .map(|(name, gb)| format!("{name}={gb}"))
-                    .collect::<Vec<_>>()
-                    .join(",")
-            }
-        },
+        get: |s| format_cache_caps(&s.cache_max_gb),
         set: |s, v| {
             s.cache_max_gb = parse_cache_caps(v)?;
             Ok(())
@@ -1096,7 +1087,7 @@ const SETTINGS: &[Setting] = &[
         plain: "How big one cache may get before dev-prune calls it over your limit. At least 1.",
         get: |s| s.cache_limit_gib.to_string(),
         set: |s, v| {
-            let gib: u64 = v.trim().parse().map_err(|_| {
+            let gib = parse_gb(v).ok_or_else(|| {
                 anyhow::anyhow!(
                     "cache_limit_gib must be a whole number of GiB, not `{}`.",
                     v.trim()
@@ -1113,6 +1104,81 @@ const SETTINGS: &[Setting] = &[
         },
     },
 ];
+
+/// A size typed for a cap, in whole gibibytes: `5`, `5G`, `5GB` or `5GiB`.
+///
+/// `None` for anything else, a size in megabytes included: there is no cap below one
+/// gigabyte to round it to.
+pub(crate) fn parse_gb(typed: &str) -> Option<u64> {
+    let lower = typed.trim().to_ascii_lowercase();
+    let number = ["gib", "gb", "g"]
+        .iter()
+        .find_map(|unit| lower.strip_suffix(unit))
+        .unwrap_or(&lower);
+    number.trim_end().parse().ok()
+}
+
+/// Why a size should be asked about again before it is believed, when it should.
+///
+/// A bare `500` in a size field is far more often somebody thinking in megabytes than
+/// somebody allowing one cache half a terabyte. Writing the unit settles it, so this
+/// never refuses a size outright. The setters deliberately do not call it: `npm=500`
+/// has always been accepted by `config set` and stored configs may hold it.
+pub(crate) fn megabyte_doubt(key: &str, typed: &str) -> Option<String> {
+    let sizes: Vec<&str> = match key {
+        "cache_limit_gib" => vec![typed],
+        "cache_max_gb" => typed
+            .split(',')
+            .filter_map(|entry| entry.split_once('=').map(|(_, size)| size))
+            .collect(),
+        _ => return None,
+    };
+    let suspect = sizes
+        .iter()
+        .filter_map(|size| size.trim().parse::<u64>().ok())
+        .find(|gb| *gb >= crate::constants::CACHE_SIZE_LOOKS_LIKE_MB)?;
+    Some(format!(
+        "{suspect} reads like megabytes, and sizes here are in GB. Write {suspect}G if you \
+         mean {suspect} GB."
+    ))
+}
+
+/// The spelling `config get cache_max_gb` prints and `config set` reads back.
+pub(crate) fn format_cache_caps(caps: &std::collections::BTreeMap<String, u64>) -> String {
+    if caps.is_empty() {
+        return "(none)".to_string();
+    }
+    caps.iter()
+        .map(|(name, gb)| format!("{name}={gb}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// What a setting holds once its recommendation is accepted over `current`.
+///
+/// For nearly every key that is the recommendation itself. `cache_max_gb` is a list of
+/// independent ceilings, so there it is the caps already set plus whichever recommended
+/// ones are missing. Writing the recommended string over the value deleted a `go=5` that
+/// had been typed in by hand, from a keypress that only meant "yes, a default too".
+pub(crate) fn accept_recommendation(key: &str, current: &str, recommended: &str) -> String {
+    if key != "cache_max_gb" {
+        return recommended.to_string();
+    }
+    let (Ok(mut caps), Ok(advised)) = (parse_cache_caps(current), parse_cache_caps(recommended))
+    else {
+        // A value that cannot be read is a value that cannot be safely rewritten.
+        return current.to_string();
+    };
+    let before = caps.len();
+    for (name, gb) in advised {
+        caps.entry(name).or_insert(gb);
+    }
+    if caps.len() == before {
+        current.to_string()
+    } else {
+        format_cache_caps(&caps)
+    }
+}
 
 /// Parse the comma-separated adapter deny-list, rejecting names that do not exist.
 ///
@@ -1160,9 +1226,10 @@ fn parse_cache_caps(value: &str) -> Result<std::collections::BTreeMap<String, u6
                 crate::constants::CACHE_CAP_DEFAULT_KEY
             );
         }
-        let parsed: u64 = value.trim().parse().map_err(|_| {
+        let parsed = parse_gb(value).ok_or_else(|| {
             anyhow::anyhow!(
-                "`{name}` needs a whole number of gibibytes, not `{}`.",
+                "`{name}` needs a whole number of gibibytes, written as `5`, `5G` or `5GB`, \
+                 not `{}`.",
                 value.trim()
             )
         })?;
@@ -1389,7 +1456,20 @@ pub fn run_set(key: &str, value: &str) -> Result<()> {
 
     // The stored value, not the typed one: `devp config set auto_daemon yes` stores
     // `true`, and echoing "auto_daemon = yes" would describe a file that does not exist.
-    output::print_success(&format!("{key} = {}", (setting.get)(&registry.settings)));
+    let unit = if matches!(key, "cache_max_gb" | "cache_limit_gib") {
+        " (sizes in GB)"
+    } else {
+        ""
+    };
+    output::print_success(&format!(
+        "{key} = {}{unit}",
+        (setting.get)(&registry.settings)
+    ));
+    // Stored as asked, so a script that sets a large ceiling keeps working, but not
+    // silently: half a terabyte for one cache is worth a second look.
+    if let Some(doubt) = megabyte_doubt(key, value) {
+        output::print_warning(&format!("{doubt} It was stored as GB."));
+    }
     crate::setup::reschedule_if_interval_changed(interval, registry.settings.check_interval_days);
 
     // The one value that carries a caveat. A catalogue nobody has proofread is still
@@ -1544,6 +1624,24 @@ fn run_wizard_tui(opened: Opened) -> Result<WizardEnd> {
     // to drift from `Settings::default()`, and this one is shown as fact.
     let fresh = Settings::default();
 
+    let anything_to_detect = RECOMMENDED
+        .iter()
+        .any(|r| is_switched_off_adapter(&registry.settings, r.key));
+    // `Some(None)` is a machine with nothing registered. It offers no build tool at all
+    // rather than every one: game engines and the rest are for the people who have them.
+    let in_use = if anything_to_detect {
+        if !registry.repositories.is_empty() {
+            output::print_info("Checking which build tools your registered repositories use...");
+        }
+        Some(ecosystems_in_use(&registry))
+    } else {
+        None
+    };
+    let unused = match &in_use {
+        Some(used) => unused_switches(&registry.settings, &used.clone().unwrap_or_default()),
+        None => BTreeSet::new(),
+    };
+
     // Grouped, not in the order of the table — the view draws a heading wherever the
     // category changes, so the order rows arrive in is the order they are read in.
     let rows: Vec<ConfigRow> = settings_by_category()
@@ -1553,6 +1651,10 @@ fn run_wizard_tui(opened: Opened) -> Result<WizardEnd> {
         })
         .map(|(category, setting)| {
             let value = (setting.get)(&registry.settings);
+            // A switch nothing uses carries no advice, so neither a held Enter nor `a`
+            // can take it.
+            let recommended =
+                recommended_value(setting.key).filter(|_| !unused.contains(setting.key));
             ConfigRow {
                 key: setting.key,
                 category: category.title(),
@@ -1568,7 +1670,7 @@ fn run_wizard_tui(opened: Opened) -> Result<WizardEnd> {
                 },
                 original: value.clone(),
                 default: (setting.get)(&fresh),
-                recommended: recommended_value(setting.key),
+                recommended,
                 cautious: recommendation(setting.key).is_some_and(|r| r.cautious),
                 value,
                 is_new: new_keys.contains(&setting.key),
@@ -1611,7 +1713,7 @@ fn run_wizard_tui(opened: Opened) -> Result<WizardEnd> {
             "What finishing this walkthrough installs",
             String::new(),
         ));
-        for (subject, state) in setup_preview_lines() {
+        for (subject, state) in setup_preview_lines(&registry.settings) {
             declaration.push(line('!', subject, state));
         }
         declaration.push(line(
@@ -1620,10 +1722,11 @@ fn run_wizard_tui(opened: Opened) -> Result<WizardEnd> {
             "and none of it is installed — `devp setup` installs it later".to_string(),
         ));
     }
+    declaration.extend(whats_new_lines(HIGHLIGHTS, crate::constants::VERSION));
     let outcome = crate::tui::config_view::run(ConfigSession {
         declaration,
         standing: NOTHING_DELETED_YET.to_string(),
-        suggestions: first_run_suggestions(),
+        suggestions: first_run_suggestions(&unused),
         rows,
         adapters: &adapters,
         opt_in_adapters: &opt_in,
@@ -1632,6 +1735,7 @@ fn run_wizard_tui(opened: Opened) -> Result<WizardEnd> {
         validate: &validate,
         title: "dev-prune configuration",
         uninvited: why.as_deref(),
+        detection_note: matches!(in_use, Some(None)).then_some(crate::constants::NOTHING_TO_DETECT),
     })?;
 
     match outcome {
@@ -1681,7 +1785,7 @@ fn run_wizard_tui(opened: Opened) -> Result<WizardEnd> {
 /// spellings of "what you are consenting to" is one too many. The scheduler line names
 /// `run --yes` in so many words: an unattended deletion pass is the most consequential
 /// item here, and the one a reader most needs to have seen before agreeing.
-fn setup_preview_lines() -> Vec<(&'static str, String)> {
+fn setup_preview_lines(settings: &Settings) -> Vec<(&'static str, String)> {
     vec![
         (
             "Command on PATH",
@@ -1699,9 +1803,8 @@ fn setup_preview_lines() -> Vec<(&'static str, String)> {
         (
             "Background schedule",
             format!(
-                "runs `devp run --yes` every {} days — pruning without asking (while \
-                 `auto_daemon` is on)",
-                Settings::default().check_interval_days
+                "runs `devp run --yes` {}, pruning without asking (while `auto_daemon` is on)",
+                crate::commands::trust::every_days(settings.check_interval_days)
             ),
         ),
         (
@@ -1739,7 +1842,7 @@ pub fn first_run_wizard() -> Result<FirstRunDecision> {
     use std::io::Write;
     output::print_header("dev-prune setup");
     output::print_info("dev-prune is installed but not set up. Saying yes installs:");
-    for (subject, state) in setup_preview_lines() {
+    for (subject, state) in setup_preview_lines(&Registry::load()?.settings) {
         println!("    {}  {state}", output::pad_display(subject, 22));
     }
     println!();
@@ -1795,6 +1898,46 @@ fn already_taken(rec: &Recommendation, current: &str) -> bool {
     }
 }
 
+/// The opt-in adapter an `enable_*` key switches on, if it is one.
+fn adapter_switch(key: &str) -> Option<&str> {
+    key.strip_prefix("enable_")
+        .filter(|name| crate::adapters::opt_in_adapter_names().contains(name))
+}
+
+/// Whether `key` is a build tool switch that is currently off. Only these can be
+/// narrowed by detection: a switch somebody already turned on is theirs to keep.
+fn is_switched_off_adapter(settings: &Settings, key: &str) -> bool {
+    adapter_switch(key).is_some() && find_setting(key).is_ok_and(|s| (s.get)(settings) == "false")
+}
+
+/// The switched-off opt-in adapters that some registered repository needs.
+///
+/// `None` when there is no repository to look at, which is not the same answer as
+/// "nothing is used".
+fn ecosystems_in_use(registry: &Registry) -> Option<BTreeSet<String>> {
+    let inactive = registry.inactive_repos();
+    let any = registry
+        .repositories
+        .iter()
+        .any(|(path, entry)| entry.enabled && !inactive.contains(path) && path.exists());
+    any.then(|| {
+        crate::commands::run::opt_in_recommendations(registry, &[])
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect()
+    })
+}
+
+/// The recommended build tool switches that are off and that nothing in `in_use` needs.
+fn unused_switches(settings: &Settings, in_use: &BTreeSet<String>) -> BTreeSet<&'static str> {
+    RECOMMENDED
+        .iter()
+        .map(|r| r.key)
+        .filter(|key| is_switched_off_adapter(settings, key))
+        .filter(|key| adapter_switch(key).is_some_and(|name| !in_use.contains(name)))
+        .collect()
+}
+
 /// Which recommendations a machine has not taken yet, in table order.
 fn outstanding(settings: &Settings) -> Vec<&'static Recommendation> {
     RECOMMENDED
@@ -1828,7 +1971,8 @@ fn print_recommendation_summary(settings: &Settings) {
         }
         println!();
         output::print_info(&format!(
-            "`devp config recommended` sets {} {} in one command.",
+            "`devp config recommended` sets {} {} in one command; add `--detected` to \
+             switch on only the build tools your repositories use.",
             safe.len(),
             output::plural(safe.len(), "setting", "settings")
         ));
@@ -1862,7 +2006,7 @@ fn print_recommendation_summary(settings: &Settings) {
 /// It does not mark the settings as reviewed. This is a shortcut past the decision, not
 /// the screen that puts the decision in front of somebody — so a machine configured
 /// this way still gets the walkthrough it is owed.
-pub fn run_recommended(with_cautious: bool) -> Result<()> {
+pub fn run_recommended(with_cautious: bool, detected: bool) -> Result<()> {
     // Before the load, for the reason given in `run_set`.
     let _run_lock = crate::lock::acquire_interactive()?;
     let mut registry = Registry::load()?;
@@ -1873,6 +2017,15 @@ pub fn run_recommended(with_cautious: bool) -> Result<()> {
     let mut applied: Vec<(&'static str, String, &'static str)> = Vec::new();
     let mut already: Vec<&'static Recommendation> = Vec::new();
     let mut held_back: Vec<&'static Recommendation> = Vec::new();
+    let mut left_off: Vec<&'static str> = Vec::new();
+
+    // Looked up before anything is applied: dormancy is judged against the switches as
+    // they were when the command started.
+    let in_use = detected.then(|| ecosystems_in_use(&registry));
+    let unused = match &in_use {
+        Some(used) => unused_switches(&registry.settings, &used.clone().unwrap_or_default()),
+        None => BTreeSet::new(),
+    };
 
     for rec in RECOMMENDED {
         let setting = find_setting(rec.key)?;
@@ -1881,6 +2034,8 @@ pub fn run_recommended(with_cautious: bool) -> Result<()> {
             already.push(rec);
         } else if rec.cautious && !with_cautious {
             held_back.push(rec);
+        } else if unused.contains(rec.key) {
+            left_off.push(rec.key);
         } else {
             (setting.set)(&mut registry.settings, rec.value)?;
             applied.push((rec.key, current, rec.value));
@@ -1913,8 +2068,24 @@ pub fn run_recommended(with_cautious: bool) -> Result<()> {
         );
     }
 
+    if !left_off.is_empty() {
+        output::print_section("Left off: no registered repository needs these");
+        for key in &left_off {
+            println!("    {:<width$}   devp config set {key} true", key);
+        }
+    }
+    if matches!(in_use, Some(None)) {
+        println!();
+        output::print_info(
+            "No repositories are registered, so there was nothing to detect. \
+             `devp scan <dir>` registers them.",
+        );
+    }
+
     println!();
-    if applied.is_empty() {
+    if applied.is_empty() && !left_off.is_empty() {
+        output::print_success("Nothing changed.");
+    } else if applied.is_empty() {
         output::print_success(
             "Nothing changed — everything recommended without a caveat is already set.",
         );
@@ -1928,7 +2099,9 @@ pub fn run_recommended(with_cautious: bool) -> Result<()> {
     Ok(())
 }
 
-fn first_run_suggestions() -> Vec<crate::tui::config_view::Suggestion> {
+fn first_run_suggestions(
+    unused: &BTreeSet<&'static str>,
+) -> Vec<crate::tui::config_view::Suggestion> {
     use crate::tui::config_view::Suggestion;
 
     if reviewed_version().is_some() {
@@ -1946,6 +2119,7 @@ fn first_run_suggestions() -> Vec<crate::tui::config_view::Suggestion> {
                 why: r.why,
                 value: r.value,
                 cautious: r.cautious,
+                unused: unused.contains(r.key),
             })
         })
         .collect()
@@ -1972,40 +2146,80 @@ const NOTHING_DELETED_YET: &str =
 /// nobody publishes to teaches people to trust a name instead of a source, which is the
 /// exact habit this block exists to prevent.
 fn provenance_rows() -> Vec<(&'static str, String)> {
-    // Trimmed of the scheme so the longest line still fits an 80-column terminal beside
-    // a 26-cell label column; nothing here is a link to click.
-    let url = |u: &str| u.trim_start_matches("https://").to_string();
+    use crate::constants as c;
+    // One row per channel, each with the whole address. On a terminal that draws links
+    // the address is clickable, and on one that does not it is still the thing to copy:
+    // a label with the address hidden behind it is what a lookalike page would use.
+    let row = |subject: &'static str, state: &str| (subject, state.to_string());
     vec![
-        (
+        row(
             "What you are running",
-            format!(
-                "{} v{}",
-                crate::constants::APP_NAME,
-                crate::constants::VERSION
-            ),
+            &format!("{} v{}", c::APP_NAME, c::VERSION),
         ),
-        (
-            "Written by",
-            format!("{}, under Apache-2.0", crate::constants::AUTHOR),
-        ),
-        ("Source code", url(crate::constants::REPO_URL)),
-        (
-            "Official downloads",
-            format!("{} · GitHub releases", url(crate::constants::HOMEPAGE_URL)),
-        ),
-        (
-            "Package registries",
-            "crates.io · PyPI · npm, all named dev-prune".to_string(),
-        ),
-        (
-            "Editor extension",
-            "VS Code Marketplace · Open VSX".to_string(),
-        ),
-        (
-            "Any other source",
-            "is not a copy the author published".to_string(),
-        ),
+        row("Written by", &format!("{}, under Apache-2.0", c::AUTHOR)),
+        row("Author's page", c::PORTFOLIO_URL),
+        row("Source code", c::REPO_URL),
+        row(c::STAR_ROW_LABEL, c::REPO_URL),
+        row("Website", c::HOMEPAGE_URL),
+        row("GitHub releases", c::RELEASES_URL),
+        row("Linux, macOS installer", c::INSTALL_SH_URL),
+        row("Windows installer", c::INSTALL_PS1_URL),
+        row("crates.io", c::CRATES_URL),
+        row("PyPI", c::PYPI_URL),
+        row("npm", c::NPM_URL),
+        row("Homebrew tap", c::HOMEBREW_TAP_URL),
+        row("Scoop bucket", c::SCOOP_BUCKET_URL),
+        row("VS Code Marketplace", c::VSCODE_MARKETPLACE_URL),
+        row("Open VSX", c::OPENVSX_URL),
+        row("Any other source", "is not a copy the author published"),
     ]
+}
+
+/// The headlines of this version's changelog section, one a line, cut out of
+/// `CHANGELOG.md` by `build.rs` so the binary does not carry the rest of it.
+const HIGHLIGHTS: &str = include_str!(concat!(env!("OUT_DIR"), "/highlights.txt"));
+
+/// What is new in `version`, for the end of the declaration. Empty when the changelog had
+/// nothing for it, so the screen shows no heading over nothing.
+fn whats_new_lines(
+    highlights: &str,
+    version: &str,
+) -> Vec<crate::tui::config_view::DeclarationLine> {
+    use crate::tui::config_view::DeclarationLine;
+
+    let all: Vec<&str> = highlights.lines().filter(|l| !l.is_empty()).collect();
+    if all.is_empty() {
+        return Vec::new();
+    }
+    let line = |mark: char, subject: &str, state: &str| DeclarationLine {
+        mark,
+        subject: subject.to_string(),
+        state: state.to_string(),
+    };
+    let mut lines = vec![
+        line('#', "", ""),
+        line('#', &format!("New in {version}"), ""),
+    ];
+    for headline in all.iter().take(crate::constants::HIGHLIGHTS_SHOWN) {
+        lines.push(line('-', "", headline));
+    }
+    let more = all.len().saturating_sub(crate::constants::HIGHLIGHTS_SHOWN);
+    if more > 0 {
+        lines.push(line(
+            '-',
+            "",
+            &format!(
+                "and {more} more {} in the release notes",
+                if more == 1 { "change" } else { "changes" }
+            ),
+        ));
+    }
+    lines.push(line(
+        '@',
+        "Release notes",
+        &format!("{}{version}", crate::constants::RELEASE_NOTES_URL_PREFIX),
+    ));
+    lines
 }
 
 /// The declaration screen's contents: `devp trust`, shown before rather than after.
@@ -2016,7 +2230,7 @@ fn provenance_rows() -> Vec<(&'static str, String)> {
 fn declaration_lines(
     report: &crate::commands::trust::TrustReport,
 ) -> Vec<crate::tui::config_view::DeclarationLine> {
-    use crate::commands::trust::{TrustRow, Verdict};
+    use crate::commands::trust::TrustRow;
     use crate::tui::config_view::DeclarationLine;
 
     let heading = |text: &str| DeclarationLine {
@@ -2025,11 +2239,7 @@ fn declaration_lines(
         state: String::new(),
     };
     let row = |r: &TrustRow| DeclarationLine {
-        mark: match r.verdict {
-            Verdict::Guaranteed | Verdict::Safe => '+',
-            Verdict::Widened => '!',
-            Verdict::Neutral => ' ',
-        },
+        mark: r.mark(),
         subject: r.subject.to_string(),
         state: r.state.clone(),
     };
@@ -2039,7 +2249,7 @@ fn declaration_lines(
         provenance_rows()
             .into_iter()
             .map(|(subject, state)| DeclarationLine {
-                mark: ' ',
+                mark: '@',
                 subject: subject.to_string(),
                 state,
             }),
@@ -2050,6 +2260,11 @@ fn declaration_lines(
     lines.push(heading(""));
     lines.push(heading("On this machine"));
     lines.extend(report.machine.iter().map(&row));
+    lines.push(DeclarationLine {
+        mark: ' ',
+        subject: String::new(),
+        state: crate::constants::TRUST_LEGEND.to_string(),
+    });
     lines
 }
 
@@ -2080,10 +2295,27 @@ fn run_wizard_prompts(opened: Opened) -> Result<WizardEnd> {
         println!();
     }
     output::print_section("What this is, and where it came from");
+    let linked = crate::links::stdout_draws_links();
     for (subject, state) in provenance_rows() {
-        println!("    {}  {state}", output::pad_display(subject, 22));
+        println!(
+            "    {}  {}",
+            output::pad_display(subject, 22),
+            crate::links::address(linked, &state)
+        );
     }
     println!("    {}", crate::constants::LICENCE_NOTICE);
+    for line in whats_new_lines(HIGHLIGHTS, crate::constants::VERSION) {
+        match line.mark {
+            '#' if line.subject.is_empty() => println!(),
+            '#' => output::print_section(&line.subject),
+            '-' => println!("    - {}", line.state),
+            _ => println!(
+                "    {}  {}",
+                output::pad_display(&line.subject, 22),
+                crate::links::address(linked, &line.state)
+            ),
+        }
+    }
     println!();
 
     output::print_info("These are the defaults every run will use. Nothing has been changed yet.");
@@ -2159,7 +2391,12 @@ fn run_wizard_prompts(opened: Opened) -> Result<WizardEnd> {
         }
         let current = (setting.get)(&registry.settings);
         loop {
-            print!("  {} [{current}]: ", setting.key);
+            let unit = if matches!(setting.key, "cache_max_gb" | "cache_limit_gib") {
+                " (in GB)"
+            } else {
+                ""
+            };
+            print!("  {}{unit} [{current}]: ", setting.key);
             io::stdout().flush()?;
             let mut line = String::new();
             // EOF mid-way — a closed pipe or Ctrl-D — keeps what has been answered so far
@@ -2172,6 +2409,10 @@ fn run_wizard_prompts(opened: Opened) -> Result<WizardEnd> {
             let typed = line.trim();
             if typed.is_empty() {
                 break;
+            }
+            if let Some(doubt) = megabyte_doubt(setting.key, typed) {
+                output::print_error(&doubt);
+                continue;
             }
             match (setting.set)(&mut registry.settings, typed) {
                 Ok(()) => {
@@ -2640,6 +2881,92 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_provenance_rows_name_every_channel_with_its_whole_address() {
+        let rows = provenance_rows();
+        let address = |subject: &str| {
+            rows.iter()
+                .find(|(s, _)| *s == subject)
+                .map(|(_, state)| state.clone())
+                .unwrap_or_else(|| panic!("no row for {subject}"))
+        };
+        for (subject, expected) in [
+            ("Source code", crate::constants::REPO_URL),
+            (crate::constants::STAR_ROW_LABEL, crate::constants::REPO_URL),
+            ("Author's page", crate::constants::PORTFOLIO_URL),
+            ("GitHub releases", crate::constants::RELEASES_URL),
+            ("Linux, macOS installer", crate::constants::INSTALL_SH_URL),
+            ("Windows installer", crate::constants::INSTALL_PS1_URL),
+            ("crates.io", crate::constants::CRATES_URL),
+            ("PyPI", crate::constants::PYPI_URL),
+            ("npm", crate::constants::NPM_URL),
+            ("Homebrew tap", crate::constants::HOMEBREW_TAP_URL),
+            ("Scoop bucket", crate::constants::SCOOP_BUCKET_URL),
+            (
+                "VS Code Marketplace",
+                crate::constants::VSCODE_MARKETPLACE_URL,
+            ),
+            ("Open VSX", crate::constants::OPENVSX_URL),
+        ] {
+            assert_eq!(address(subject), expected);
+            assert!(crate::links::is_address(expected));
+        }
+        // Not published yet, and a list that names a channel nobody publishes to is the
+        // thing this block exists to prevent.
+        assert!(
+            !rows
+                .iter()
+                .any(|(s, _)| s.to_lowercase().contains("winget"))
+        );
+    }
+
+    #[test]
+    fn the_news_is_capped_and_ends_with_the_release_notes() {
+        let headlines = "one\ntwo\nthree\nfour\nfive\nsix\nseven\n";
+        let lines = whats_new_lines(headlines, "9.9.9");
+        let news: Vec<&str> = lines
+            .iter()
+            .filter(|l| l.mark == '-')
+            .map(|l| l.state.as_str())
+            .collect();
+        assert_eq!(
+            news,
+            [
+                "one",
+                "two",
+                "three",
+                "four",
+                "five",
+                "and 2 more changes in the release notes"
+            ]
+        );
+        let last = lines.last().expect("a release notes row");
+        assert_eq!(
+            last.state,
+            "https://github.com/Life-Experimentalist/dev-prune/releases/tag/v9.9.9"
+        );
+        assert!(lines.iter().any(|l| l.subject == "New in 9.9.9"));
+    }
+
+    #[test]
+    fn a_version_with_no_headlines_adds_nothing_to_the_screen() {
+        assert!(whats_new_lines("", "9.9.9").is_empty());
+    }
+
+    #[test]
+    fn every_recommended_build_tool_switch_names_an_opt_in_adapter() {
+        // Detection maps the key to an adapter by name, so a rename on either side would
+        // otherwise leave that switch enabled on every machine without anything failing.
+        let switches: BTreeSet<&str> = RECOMMENDED
+            .iter()
+            .filter_map(|r| adapter_switch(r.key))
+            .collect();
+        let adapters: BTreeSet<&str> = crate::adapters::opt_in_adapter_names()
+            .into_iter()
+            .collect();
+        assert_eq!(switches, adapters);
+    }
+
+    #[test]
     fn enable_synonyms_all_resolve_to_enable() {
         for word in ["enable", "install", "on", "INSTALL", "On"] {
             assert_eq!(parse_toggle(word).unwrap(), Toggle::Enable, "{word}");
@@ -2858,6 +3185,46 @@ mod tests {
         );
         set(&mut settings, "1").unwrap();
         assert_eq!(settings.cache_limit_gib, 1);
+    }
+
+    #[test]
+    fn the_setup_preview_names_the_configured_schedule() {
+        let settings = Settings {
+            check_interval_days: 2,
+            ..Settings::default()
+        };
+        assert!(
+            setup_preview_lines(&settings)
+                .iter()
+                .any(|(_, state)| state.contains("every 2 days"))
+        );
+    }
+
+    #[test]
+    fn a_size_is_read_with_or_without_its_unit() {
+        for typed in ["5", "5G", "5g", "5GB", " 5 gb ", "5GiB"] {
+            assert_eq!(parse_gb(typed), Some(5), "{typed}");
+        }
+        for typed in ["500MB", "2.5G", "G", "", "-1", "lots"] {
+            assert_eq!(parse_gb(typed), None, "{typed}");
+        }
+        let mut settings = Settings::default();
+        let caps = find_setting("cache_max_gb").unwrap();
+        (caps.set)(&mut settings, "npm=5G,go=10GB").unwrap();
+        assert_eq!((caps.get)(&settings), "go=10,npm=5");
+        let limit = find_setting("cache_limit_gib").unwrap();
+        (limit.set)(&mut settings, "30GB").unwrap();
+        assert_eq!((limit.get)(&settings), "30");
+    }
+
+    #[test]
+    fn only_a_large_size_without_a_unit_is_doubted() {
+        assert!(megabyte_doubt("cache_limit_gib", "500").is_some());
+        assert!(megabyte_doubt("cache_max_gb", "default=10,go=2000").is_some());
+        assert!(megabyte_doubt("cache_limit_gib", "499").is_none());
+        assert!(megabyte_doubt("cache_limit_gib", "500G").is_none());
+        assert!(megabyte_doubt("cache_max_gb", "go=500GB").is_none());
+        assert!(megabyte_doubt("idle_days", "500").is_none());
     }
 
     #[test]

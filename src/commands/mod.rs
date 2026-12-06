@@ -23,6 +23,7 @@ pub mod restore;
 pub mod run;
 pub mod setup;
 pub mod skill;
+pub mod star;
 pub mod stats;
 pub mod status;
 pub mod trust;

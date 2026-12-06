@@ -678,7 +678,10 @@ pub fn stdout_is_terminal() -> bool {
 /// notice or complain.
 pub fn print_attribution() {
     if stdout_is_terminal() {
-        println!("{}", crate::constants::ATTRIBUTION_LINE.dimmed());
+        println!(
+            "{}",
+            crate::links::credit(crate::links::stdout_draws_links()).dimmed()
+        );
     }
 }
 

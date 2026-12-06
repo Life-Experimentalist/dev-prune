@@ -17,6 +17,7 @@ use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::prelude::*;
 use ratatui::widgets::*;
 
+use crate::commands::config::{accept_recommendation, megabyte_doubt, parse_gb};
 use crate::tui::Tui;
 
 /// The control a setting is edited with.
@@ -112,7 +113,15 @@ impl ConfigRow {
     /// `None` when nothing is recommended, which is a different answer from "no" and is
     /// why the badge has three states rather than two.
     pub fn takes_advice(&self) -> Option<bool> {
-        self.recommended.map(|r| self.value == r)
+        self.advised_value().map(|advised| self.value == advised)
+    }
+
+    /// The value this row would hold if its recommendation were accepted now. Every
+    /// gesture that takes advice goes through here, so none of them can discard part of
+    /// a value the others keep.
+    fn advised_value(&self) -> Option<String> {
+        self.recommended
+            .map(|r| accept_recommendation(self.key, &self.value, r))
     }
 }
 
@@ -154,6 +163,10 @@ pub struct Suggestion {
     /// owner's call, because the recommendation is to turn it on and this screen is
     /// where its explanation lives.
     pub cautious: bool,
+    /// A build tool switch that no registered repository needs. It arrives off and the
+    /// accept-everything keys pass over it, so a machine with no game projects does not
+    /// end up with five game engines switched on. Space still turns it on.
+    pub unused: bool,
 }
 
 /// What the user decided.
@@ -205,6 +218,9 @@ pub struct ConfigSession<'a> {
     /// a terminal in the middle of a command somebody typed for another reason, and so
     /// the two times it owes them a reason before it asks for anything.
     pub uninvited: Option<&'a str>,
+    /// Why no build tool switch could be narrowed to what is in use, shown on the
+    /// suggestions screen. `None` when there was something to look at.
+    pub detection_note: Option<&'a str>,
 }
 
 /// The settings list as it is drawn: category headings interleaved with their settings.
@@ -470,8 +486,14 @@ fn event_loop(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     state: &mut State<'_>,
 ) -> Result<Outcome> {
+    let linked = crate::links::stdout_draws_links();
     loop {
-        terminal.draw(|frame| render(frame, state))?;
+        terminal.draw(|frame| {
+            render(frame, state);
+            if linked {
+                link_declaration_addresses(frame.buffer_mut(), state);
+            }
+        })?;
 
         if !event::poll(Duration::from_millis(100))? {
             continue;
@@ -512,6 +534,44 @@ fn event_loop(
     }
 }
 
+/// Make each address drawn on the declaration clickable.
+///
+/// Longest first, so the repository address is never linked inside the longer one that
+/// begins with it.
+fn link_declaration_addresses(buf: &mut Buffer, state: &State<'_>) {
+    if state.screen != Screen::Declaration {
+        return;
+    }
+    let mut addresses: Vec<&str> = state
+        .session
+        .declaration
+        .iter()
+        .map(|d| d.state.as_str())
+        .filter(|s| crate::links::is_address(s))
+        .collect();
+    addresses.sort_by_key(|a| std::cmp::Reverse(a.len()));
+    addresses.dedup();
+    let area = buf.area;
+    for address in addresses {
+        crate::links::link_cells(buf, area, address, address);
+    }
+}
+
+/// Break `text` into lines of at most `width` cells, at spaces.
+fn wrap_words(text: &str, width: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match lines.last_mut() {
+            Some(line) if line.chars().count() + 1 + word.chars().count() <= width => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(word.to_string()),
+        }
+    }
+    lines
+}
+
 /// Take every recommendation at once and jump to the summary.
 ///
 /// The whole-hand version of the Enter walk, for someone who already knows what this
@@ -528,8 +588,8 @@ fn skip_ahead(state: &mut State<'_>) -> bool {
         return false;
     }
     for row in &mut state.session.rows {
-        if let Some(rec) = row.recommended {
-            row.value = rec.to_string();
+        if let Some(advised) = row.advised_value() {
+            row.value = advised;
         }
     }
     state.error = None;
@@ -597,7 +657,8 @@ fn declaration_key(state: &mut State<'_>, code: KeyCode) -> Option<Outcome> {
 /// 1.17.0, any of the accept-everything gestures (`a`, Shift+Enter, the held Enter).
 fn preaccept_recommended(state: &mut State<'_>) {
     for i in 0..state.session.suggestions.len() {
-        if !state.session.suggestions[i].cautious {
+        let s = &state.session.suggestions[i];
+        if !s.cautious && !s.unused {
             apply_suggestion(state, i, true);
         }
     }
@@ -611,7 +672,8 @@ fn preaccept_recommended(state: &mut State<'_>) {
 /// claims to describe — the summary reads the settings, so the settings are the truth.
 fn accepted(state: &State<'_>, index: usize) -> bool {
     let s = &state.session.suggestions[index];
-    row_value(&state.session.rows, s.key).as_deref() == Some(s.value)
+    row_value(&state.session.rows, s.key)
+        .is_some_and(|current| accept_recommendation(s.key, &current, s.value) == current)
 }
 
 /// Accept or undo one suggestion. Undoing restores what the setting had when the view
@@ -622,14 +684,14 @@ fn apply_suggestion(state: &mut State<'_>, index: usize, accept: bool) {
         let s = &state.session.suggestions[index];
         (s.key, s.value)
     };
-    let restore = state
-        .session
-        .rows
-        .iter()
-        .find(|r| r.key == key)
-        .map(|r| r.original.clone());
-    let Some(restore) = restore else { return };
-    let next = if accept { value.to_string() } else { restore };
+    let Some(row) = state.session.rows.iter().find(|r| r.key == key) else {
+        return;
+    };
+    let next = if accept {
+        accept_recommendation(key, &row.value, value)
+    } else {
+        row.original.clone()
+    };
     set_row(&mut state.session.rows, key, next);
 }
 
@@ -657,7 +719,9 @@ fn suggestions_key(state: &mut State<'_>, code: KeyCode) -> Option<Outcome> {
         // tier still arrives switched off, so doing nothing still declines it.
         KeyCode::Char('a') | KeyCode::Char('A') => {
             for i in 0..len {
-                apply_suggestion(state, i, true);
+                if !state.session.suggestions[i].unused {
+                    apply_suggestion(state, i, true);
+                }
             }
         }
         KeyCode::Char('r') | KeyCode::Char('R') => {
@@ -718,10 +782,8 @@ fn settings_key(state: &mut State<'_>, code: KeyCode) -> Option<Outcome> {
         KeyCode::Enter if !on_finish => {
             state.error = None;
             let row = &mut state.session.rows[current];
-            if let Some(rec) = row.recommended
-                && row.value != rec
-            {
-                row.value = rec.to_string();
+            if let Some(advised) = row.advised_value() {
+                row.value = advised;
             }
             let to = step(&state.setting_entries, at, true);
             state.list.select(Some(to));
@@ -825,10 +887,50 @@ fn open_picker(state: &mut State<'_>) {
     state.screen = Screen::Adapters;
 }
 
+/// Whether a key can be part of a size: a digit, or a letter of `G`, `GB`, `GiB` or the
+/// `MB` that has to be typeable in order to be refused by name.
+fn is_size_char(c: char) -> bool {
+    c.is_ascii_digit() || "gibm".contains(c.to_ascii_lowercase())
+}
+
+/// A stored size drawn with its unit. Display only: `config get` and the config file keep
+/// the bare number that scripts already parse.
+fn with_unit(key: &str, value: &str) -> String {
+    let gb = |size: &str| {
+        if size.trim().parse::<u64>().is_ok() {
+            format!("{}GB", size.trim())
+        } else {
+            size.to_string()
+        }
+    };
+    match key {
+        "cache_limit_gib" => gb(value),
+        "cache_max_gb" => value
+            .split(',')
+            .map(|entry| match entry.split_once('=') {
+                Some((name, size)) => format!("{name}={}", gb(size)),
+                None => entry.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join(","),
+        _ => value.to_string(),
+    }
+}
+
+/// The inline field as drawn, with `GB` standing beside a size until a unit is typed.
+fn editing_field(is_size: bool, buf: &str) -> String {
+    if is_size && buf.chars().all(|c| c.is_ascii_digit()) {
+        format!("{buf}_ GB")
+    } else {
+        format!("{buf}_")
+    }
+}
+
 fn number_edit_key(state: &mut State<'_>, code: KeyCode) -> Option<Outcome> {
     let index = selected_row(state);
+    let is_size = state.session.rows[index].key == "cache_limit_gib";
     match code {
-        KeyCode::Char(c) if c.is_ascii_digit() => {
+        KeyCode::Char(c) if c.is_ascii_digit() || (is_size && is_size_char(c)) => {
             if let Some(buf) = state.editing.as_mut() {
                 buf.push(c);
             }
@@ -841,9 +943,18 @@ fn number_edit_key(state: &mut State<'_>, code: KeyCode) -> Option<Outcome> {
         KeyCode::Enter => {
             let typed = state.editing.clone().unwrap_or_default();
             let key = state.session.rows[index].key;
+            if let Some(doubt) = megabyte_doubt(key, typed.trim()) {
+                state.error = Some(doubt);
+                return None;
+            }
             match (state.session.validate)(key, typed.trim()) {
                 Ok(()) => {
-                    state.session.rows[index].value = typed.trim().to_string();
+                    // Stored the way the getter prints it, so `20G` over `20` is not
+                    // reported as a change.
+                    state.session.rows[index].value = match parse_gb(&typed) {
+                        Some(gb) if is_size => gb.to_string(),
+                        _ => typed.trim().to_string(),
+                    };
                     state.editing = None;
                     state.error = None;
                 }
@@ -972,8 +1083,9 @@ fn capped_targets(state: &State<'_>, line: usize) -> Vec<usize> {
 /// way back to "no window of its own" or "no cap" once a number is set.
 fn picker_number_key(state: &mut State<'_>, code: KeyCode) -> Option<Outcome> {
     let current = state.picker_list.selected().unwrap_or(0);
+    let is_size = state.picker_field == PickerField::Cap;
     match code {
-        KeyCode::Char(c) if c.is_ascii_digit() => {
+        KeyCode::Char(c) if c.is_ascii_digit() || (is_size && is_size_char(c)) => {
             if let Some(buf) = state.picker_editing.as_mut() {
                 buf.push(c);
             }
@@ -1006,13 +1118,20 @@ fn picker_number_key(state: &mut State<'_>, code: KeyCode) -> Option<Outcome> {
                     return None;
                 };
                 let probe = format!("{}={typed}", state.session.adapters[first]);
+                if let Some(doubt) = megabyte_doubt(key, &probe) {
+                    state.error = Some(doubt);
+                    return None;
+                }
                 // Through the real setter, so the checklist cannot store a number
                 // `devp config set` would refuse.
                 if let Err(why) = (state.session.validate)(key, &probe) {
                     state.error = Some(why);
                     return None;
                 }
-                typed.parse::<u64>().ok()
+                match state.picker_field {
+                    PickerField::Days => typed.parse::<u64>().ok(),
+                    PickerField::Cap => parse_gb(&typed),
+                }
             };
             for i in targets {
                 match state.picker_field {
@@ -1273,6 +1392,7 @@ fn render_declaration(frame: &mut Frame, state: &mut State<'_>) {
         at += 1;
     }
 
+    let room = chunks[at].width.saturating_sub(2) as usize;
     let items: Vec<ListItem> = state
         .session
         .declaration
@@ -1286,8 +1406,54 @@ fn render_declaration(frame: &mut Frame, state: &mut State<'_>) {
                         .add_modifier(Modifier::BOLD),
                 )));
             }
+            // A line of news, wrapped under its dash.
+            if d.mark == '-' {
+                return ListItem::new(
+                    wrap_words(&d.state, room.saturating_sub(6).max(20))
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, text)| {
+                            Line::from(vec![
+                                Span::styled(if i == 0 { "  - " } else { "    " }, dim()),
+                                Span::raw(text),
+                            ])
+                        })
+                        .collect::<Vec<_>>(),
+                );
+            }
+            // Who made this and where it comes from. The address goes on a line of its
+            // own when it would not fit beside the label: cut short, a link is no longer
+            // the thing the reader was told to check.
+            if d.mark == '@' {
+                let label = crate::output::pad_display(&d.subject, 22);
+                let shown = if crate::links::is_address(&d.state) {
+                    dim().add_modifier(Modifier::UNDERLINED)
+                } else {
+                    dim()
+                };
+                if crate::links::is_address(&d.state) && 4 + 22 + 1 + d.state.chars().count() > room
+                {
+                    return ListItem::new(vec![
+                        Line::from(Span::raw(format!("    {label}"))),
+                        Line::from(vec![
+                            Span::raw("      "),
+                            Span::styled(d.state.clone(), shown),
+                        ]),
+                    ]);
+                }
+                return ListItem::new(Line::from(vec![
+                    Span::raw(format!("    {label} ")),
+                    Span::styled(d.state.clone(), shown),
+                ]));
+            }
             let (mark_style, symbol) = match d.mark {
                 '!' => (Style::default().fg(Color::Yellow), "!"),
+                '*' => (
+                    Style::default()
+                        .fg(Color::Magenta)
+                        .add_modifier(Modifier::BOLD),
+                    "*",
+                ),
                 '+' => (Style::default().fg(Color::Green), "✓"),
                 _ => (dim(), " "),
             };
@@ -1365,8 +1531,9 @@ fn render_suggestions(frame: &mut Frame, state: &mut State<'_>) {
         state.screen = Screen::Settings;
         return render_settings(frame, state);
     }
+    let note = state.session.detection_note;
     let chunks = Layout::vertical([
-        Constraint::Length(3),
+        Constraint::Length(if note.is_some() { 5 } else { 3 }),
         Constraint::Min(5),
         Constraint::Length(7),
         Constraint::Length(2),
@@ -1376,22 +1543,38 @@ fn render_suggestions(frame: &mut Frame, state: &mut State<'_>) {
     let on = (0..state.session.suggestions.len())
         .filter(|&i| accepted(state, i))
         .count();
-    frame.render_widget(
-        header(
-            "Suggested settings",
-            // Naming the arrow keys here rather than only in the footer: the first
-            // reaction to a list of nine settings is to accept or skip the lot, and
-            // nobody arrows through an unfamiliar list to find out whether anything
-            // appears elsewhere on screen. The panel below is the point of the screen.
-            &format!(
-                "{} of {} accepted \u{2014} press \u{2191}\u{2193} to read what each one does. \
-                 The safe ones start accepted; `r` turns every one of them back off.",
-                on,
-                state.session.suggestions.len()
-            ),
-        ),
-        chunks[0],
-    );
+    let detected = state.session.suggestions.iter().any(|s| s.unused);
+    // Naming the arrow keys here rather than only in the footer: the first reaction to
+    // a list of nine settings is to accept or skip the lot, and nobody arrows through
+    // an unfamiliar list to find out whether anything appears elsewhere on screen. The
+    // panel below is the point of the screen.
+    let subtitle = if detected {
+        format!(
+            "{on} of {} accepted. `a` takes what your repositories use; `r` undoes them.",
+            state.session.suggestions.len()
+        )
+    } else {
+        format!(
+            "{} of {} accepted \u{2014} press \u{2191}\u{2193} to read what each one does. \
+             The safe ones start accepted; `r` turns every one of them back off.",
+            on,
+            state.session.suggestions.len()
+        )
+    };
+    let title = header("Suggested settings", &subtitle);
+    match note {
+        None => frame.render_widget(title, chunks[0]),
+        Some(note) => {
+            let parts =
+                Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).split(chunks[0]);
+            frame.render_widget(title, parts[0]);
+            frame.render_widget(
+                Paragraph::new(Span::styled(note, Style::default().fg(Color::Yellow)))
+                    .wrap(Wrap { trim: true }),
+                parts[1],
+            );
+        }
+    }
 
     let selected = state
         .sugg_list
@@ -1424,7 +1607,7 @@ fn render_suggestions(frame: &mut Frame, state: &mut State<'_>) {
         } else {
             Span::styled("[ ] ", dim())
         };
-        lines.push(Line::from(vec![
+        let mut spans = vec![
             mark,
             Span::styled(
                 crate::output::pad_display(s.label, 28),
@@ -1435,7 +1618,11 @@ fn render_suggestions(frame: &mut Frame, state: &mut State<'_>) {
                 },
             ),
             Span::styled(s.key.to_string(), dim()),
-        ]));
+        ];
+        if s.unused {
+            spans.push(Span::styled("  not used here", dim()));
+        }
+        lines.push(Line::from(spans));
         items.push(ListItem::new(lines));
     }
 
@@ -1481,7 +1668,14 @@ fn render_suggestions(frame: &mut Frame, state: &mut State<'_>) {
         footer(&[
             ("\u{2191}\u{2193}", "read"),
             ("Space", "accept one"),
-            ("a", "accept all suggested"),
+            (
+                "a",
+                if detected {
+                    "accept what you use"
+                } else {
+                    "accept all suggested"
+                },
+            ),
             ("r", "undo"),
             ("Enter", "on to the settings"),
         ]),
@@ -1556,7 +1750,10 @@ fn render_settings(frame: &mut Frame, state: &mut State<'_>) {
             };
 
             let shown = if state.editing.is_some() && selected == Some(at) {
-                format!("{}_", state.editing.clone().unwrap_or_default())
+                editing_field(
+                    row.key == "cache_limit_gib",
+                    state.editing.as_deref().unwrap_or_default(),
+                )
             } else if let Control::Choice(options) = row.control {
                 // The stored value *and* what it means. `en` alone would make this row
                 // unreadable to the one person it exists for.
@@ -1568,7 +1765,7 @@ fn render_settings(frame: &mut Frame, state: &mut State<'_>) {
                         |(value, label)| format!("{value} {label}"),
                     )
             } else {
-                row.value.clone()
+                with_unit(row.key, &row.value)
             };
 
             let mut spans = vec![
@@ -1608,7 +1805,10 @@ fn render_settings(frame: &mut Frame, state: &mut State<'_>) {
                 None => {}
             }
             if row.changed() {
-                spans.push(Span::styled(format!("was {}", row.original), dim()));
+                spans.push(Span::styled(
+                    format!("was {}", with_unit(row.key, &row.original)),
+                    dim(),
+                ));
             }
             ListItem::new(Line::from(spans))
         })
@@ -1689,14 +1889,14 @@ fn render_settings(frame: &mut Frame, state: &mut State<'_>) {
     let mut facts = vec![
         Span::styled("  Default  ", dim()),
         Span::styled(
-            crate::output::pad_display(&row.default, 12),
+            crate::output::pad_display(&with_unit(row.key, &row.default), 13),
             Style::default(),
         ),
     ];
     if let Some(rec) = row.recommended {
         facts.push(Span::styled("Recommended  ", dim()));
         facts.push(Span::styled(
-            crate::output::pad_display(rec, 12),
+            crate::output::pad_display(&with_unit(row.key, rec), 13),
             Style::default().fg(Color::Green),
         ));
         facts.push(Span::styled(
@@ -1729,7 +1929,12 @@ fn render_settings(frame: &mut Frame, state: &mut State<'_>) {
     );
 
     let keys: &[(&str, &str)] = if state.editing.is_some() {
-        &[("digits", "type"), ("Enter", "accept"), ("Esc", "abandon")]
+        let typed = if row.key == "cache_limit_gib" {
+            ("digits", "GB")
+        } else {
+            ("digits", "type")
+        };
+        &[typed, ("Enter", "accept"), ("Esc", "abandon")]
     } else {
         &[
             ("↑↓", "move"),
@@ -1804,11 +2009,11 @@ fn render_adapters(frame: &mut Frame, state: &mut State<'_>) {
                     .collect();
                 let shared_cap = capped.first().and_then(|&i| state.picker_caps[i]);
                 let cap = if editing_here && state.picker_field == PickerField::Cap {
-                    format!("{}_", state.picker_editing.clone().unwrap_or_default())
+                    editing_field(true, state.picker_editing.as_deref().unwrap_or_default())
                 } else if capped.is_empty() {
                     String::new()
                 } else if capped.iter().all(|&i| state.picker_caps[i] == shared_cap) {
-                    shared_cap.map(|g| format!("{g}G")).unwrap_or_default()
+                    shared_cap.map(|g| format!("{g}GB")).unwrap_or_default()
                 } else {
                     "mixed".to_string()
                 };
@@ -1841,12 +2046,12 @@ fn render_adapters(frame: &mut Frame, state: &mut State<'_>) {
                 // about, and an empty cell is the only honest way to draw a column that
                 // does not apply to this row.
                 let cap = if editing_here && state.picker_field == PickerField::Cap {
-                    format!("{}_", state.picker_editing.clone().unwrap_or_default())
+                    editing_field(true, state.picker_editing.as_deref().unwrap_or_default())
                 } else if !state.session.capped_adapters.contains(&name) {
                     String::new()
                 } else {
                     state.picker_caps[*i]
-                        .map(|g| format!("{g}G"))
+                        .map(|g| format!("{g}GB"))
                         .unwrap_or_else(|| "no cap".to_string())
                 };
                 let mut spans = vec![
@@ -1908,7 +2113,7 @@ fn render_adapters(frame: &mut Frame, state: &mut State<'_>) {
         "  Space toggles one adapter, or a whole language from its heading. d sets how \
          many days that adapter — or that language — must be idle first; an empty value \
          puts it back on the global window. c caps that ecosystem's download cache in \
-         GiB — reported by `devp caches`, and emptied only when you run \
+         GB — reported by `devp caches`, and emptied only when you run \
          `devp caches clear --over-cap`, never on a schedule.",
         dim(),
     ))];
@@ -1933,7 +2138,7 @@ fn render_adapters(frame: &mut Frame, state: &mut State<'_>) {
             ("Esc", "abandon"),
         ],
         (true, PickerField::Cap) => &[
-            ("digits", "GiB"),
+            ("digits", "GB"),
             ("Enter", "accept"),
             ("empty", "no cap"),
             ("Esc", "abandon"),
@@ -1981,10 +2186,10 @@ fn render_summary(frame: &mut Frame, state: &State<'_>) {
                     format!("  {}", crate::output::pad_display(row.key, 28)),
                     Style::default(),
                 ),
-                Span::styled(row.original.clone(), dim()),
+                Span::styled(with_unit(row.key, &row.original), dim()),
                 Span::styled(" → ", dim()),
                 Span::styled(
-                    row.value.clone(),
+                    with_unit(row.key, &row.value),
                     Style::default()
                         .fg(Color::Yellow)
                         .add_modifier(Modifier::BOLD),
@@ -2072,13 +2277,16 @@ mod tests {
                 } else {
                     v
                 };
-                number
-                    .parse::<u64>()
-                    .map(|_| ())
-                    .map_err(|_| "not a number".to_string())
+                let parsed = if key == "cache_max_gb" || key == "cache_limit_gib" {
+                    parse_gb(number)
+                } else {
+                    number.parse::<u64>().ok()
+                };
+                parsed.map(|_| ()).ok_or_else(|| "not a number".to_string())
             },
             title: "test",
             uninvited: None,
+            detection_note: None,
         }
     }
 
@@ -2125,6 +2333,91 @@ mod tests {
             .iter()
             .map(|cell| cell.symbol())
             .collect()
+    }
+
+    #[test]
+    fn an_address_too_long_for_its_label_gets_its_own_line_and_is_linked() {
+        let adapters: &[&'static str] = &["npm"];
+        let mut st = state(session(
+            vec![row("idle_days", Control::Number, "14")],
+            adapters,
+        ));
+        let long = "https://marketplace.visualstudio.com/items?itemName=VKrishna04.dev-prune";
+        let short = "https://www.npmjs.com/package/dev-prune";
+        let line = |mark: char, subject: &str, state: &str| DeclarationLine {
+            mark,
+            subject: subject.to_string(),
+            state: state.to_string(),
+        };
+        st.session.declaration = vec![
+            line('@', "VS Code Marketplace", long),
+            line('@', "npm", short),
+            line(
+                '-',
+                "",
+                "A headline long enough that it has to wrap onto a second line of the screen",
+            ),
+        ];
+        st.screen = Screen::Declaration;
+        let mut terminal =
+            Terminal::new(ratatui::backend::TestBackend::new(80, 30)).expect("test backend");
+        terminal
+            .draw(|frame| {
+                render(frame, &mut st);
+                link_declaration_addresses(frame.buffer_mut(), &st);
+            })
+            .expect("draw");
+        let buf = terminal.backend().buffer();
+
+        // What a reader sees on each row, with the link sequences taken back out.
+        let rows: Vec<String> = (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| {
+                        let symbol = buf[(x, y)].symbol();
+                        match symbol.strip_prefix("\x1b]8;id=") {
+                            Some(rest) => rest
+                                .split_once("\x1b\\")
+                                .and_then(|(_, after)| after.chars().next())
+                                .unwrap_or(' ')
+                                .to_string(),
+                            None => symbol.to_string(),
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        let at = rows
+            .iter()
+            .position(|r| r.contains("VS Code Marketplace"))
+            .expect("the label is drawn");
+        assert!(
+            !rows[at].contains("https://"),
+            "too long for the label's row: {}",
+            rows[at]
+        );
+        assert!(rows[at + 1].contains(long), "{}", rows[at + 1]);
+        assert!(
+            rows.iter().any(|r| r.contains("npm") && r.contains(short)),
+            "a short one stays beside its label"
+        );
+        let first = rows
+            .iter()
+            .position(|r| r.contains("A headline long enough"));
+        let last = rows
+            .iter()
+            .position(|r| r.contains("screen") && !r.contains("headline"));
+        assert!(
+            matches!((first, last), (Some(f), Some(l)) if l > f),
+            "a long headline wraps onto a second line:\n{}",
+            rows.join("\n")
+        );
+
+        let linked = (0..buf.area.height)
+            .flat_map(|y| (0..buf.area.width).map(move |x| (x, y)))
+            .filter(|&(x, y)| buf[(x, y)].symbol().starts_with("\x1b]8;"))
+            .count();
+        assert_eq!(linked, long.len() + short.len());
     }
 
     #[test]
@@ -2197,6 +2490,59 @@ mod tests {
             st.session.rows[1].value, "false",
             "a row with no recommendation is only stepped past, never flipped"
         );
+    }
+
+    #[test]
+    fn taking_the_cache_cap_recommendation_never_drops_a_per_manager_cap() {
+        // Reported from a real machine: the row read `default=10,go=5`, the advice read
+        // `default=10`, and Enter wrote the advice over the row, taking `go=5` with it.
+        // Every gesture that takes advice has to be checked, because each had its own
+        // copy of the overwrite.
+        let capped = |value: &str| {
+            let mut r = row("cache_max_gb", Control::CacheCaps, value);
+            r.recommended = Some("default=10");
+            r
+        };
+        let advice = || {
+            let mut s = suggestion("cache_max_gb", false);
+            s.value = "default=10";
+            s
+        };
+
+        let mut st = state(session(vec![capped("default=10,go=5")], &[]));
+        handle_key(&mut st, KeyCode::Enter);
+        assert_eq!(st.session.rows[0].value, "default=10,go=5", "Enter");
+
+        let mut st = state(session(vec![capped("default=10,go=5")], &[]));
+        skip_ahead(&mut st);
+        assert_eq!(st.session.rows[0].value, "default=10,go=5", "Shift+Enter");
+
+        let mut st = state(session(vec![capped("default=10,go=5")], &[]));
+        st.session.suggestions = vec![advice()];
+        preaccept_recommended(&mut st);
+        assert_eq!(st.session.rows[0].value, "default=10,go=5", "pre-accept");
+        apply_suggestion(&mut st, 0, true);
+        assert_eq!(st.session.rows[0].value, "default=10,go=5", "accept");
+        assert!(accepted(&st, 0), "nothing is left to take");
+        assert_eq!(st.session.rows[0].takes_advice(), Some(true));
+    }
+
+    #[test]
+    fn a_recommended_cap_is_added_beside_the_caps_already_there() {
+        let mut r = row("cache_max_gb", Control::CacheCaps, "go=5");
+        r.recommended = Some("default=10");
+        assert_eq!(r.takes_advice(), Some(false));
+        let mut st = state(session(vec![r], &[]));
+        handle_key(&mut st, KeyCode::Enter);
+        assert_eq!(st.session.rows[0].value, "default=10,go=5");
+
+        // A default of the user's own is a figure of theirs, not a gap to fill.
+        let mut r = row("cache_max_gb", Control::CacheCaps, "default=20");
+        r.recommended = Some("default=10");
+        assert_eq!(r.takes_advice(), Some(true));
+        let mut st = state(session(vec![r], &[]));
+        skip_ahead(&mut st);
+        assert_eq!(st.session.rows[0].value, "default=20");
     }
 
     #[test]
@@ -2640,6 +2986,55 @@ mod tests {
         assert!(picker.contains("cache cap"), "the column is labelled");
     }
 
+    fn type_keys(st: &mut State<'_>, typed: &str) {
+        for c in typed.chars() {
+            handle_key(st, KeyCode::Char(c));
+        }
+    }
+
+    #[test]
+    fn a_cap_typed_with_its_unit_is_stored_as_the_bare_number() {
+        let adapters: &[&'static str] = &["npm"];
+        let mut st = state(session(
+            vec![
+                row("disabled_adapters", Control::Adapters, "(none)"),
+                row("cache_max_gb", Control::CacheCaps, "(none)"),
+            ],
+            adapters,
+        ));
+        st.session.groups = &[("JavaScript", &["npm"])];
+        handle_key(&mut st, KeyCode::Char(' ')); // open the checklist
+        handle_key(&mut st, KeyCode::Down); // heading -> npm
+        handle_key(&mut st, KeyCode::Char('c'));
+        assert!(screenshot(&mut st, Screen::Adapters).contains("_ GB"));
+        type_keys(&mut st, "5GB");
+        handle_key(&mut st, KeyCode::Enter); // accept the cap
+        assert!(screenshot(&mut st, Screen::Adapters).contains("5GB"));
+        handle_key(&mut st, KeyCode::Enter); // accept the checklist
+        assert_eq!(st.session.rows[1].value, "npm=5");
+        assert!(screenshot(&mut st, Screen::Settings).contains("npm=5GB"));
+    }
+
+    #[test]
+    fn a_size_that_reads_like_megabytes_is_asked_about_until_the_unit_is_written() {
+        let mut st = state(session(
+            vec![row("cache_limit_gib", Control::Number, "20")],
+            &[],
+        ));
+        assert!(screenshot(&mut st, Screen::Settings).contains("20GB"));
+        handle_key(&mut st, KeyCode::Char(' '));
+        handle_key(&mut st, KeyCode::Backspace);
+        handle_key(&mut st, KeyCode::Backspace);
+        type_keys(&mut st, "500");
+        handle_key(&mut st, KeyCode::Enter);
+        assert_eq!(st.session.rows[0].value, "20", "not believed yet");
+        assert!(st.error.as_deref().is_some_and(|e| e.contains("megabytes")));
+        type_keys(&mut st, "G");
+        handle_key(&mut st, KeyCode::Enter);
+        assert_eq!(st.session.rows[0].value, "500");
+        assert!(st.error.is_none());
+    }
+
     #[test]
     fn an_opt_in_adapter_is_governed_by_its_own_switch_not_the_deny_list() {
         // Two ways to spell the same "off" would leave the settings screen showing a
@@ -2820,7 +3215,45 @@ mod tests {
             why: "why",
             value: "true",
             cautious,
+            unused: false,
         }
+    }
+
+    #[test]
+    fn a_switch_nothing_uses_is_passed_over_until_space_asks_for_it() {
+        let adapters: &[&str] = &["npm"];
+        let mut s = session(
+            vec![
+                row("enable_cargo", Control::Toggle, "false"),
+                row("enable_godot", Control::Toggle, "false"),
+            ],
+            adapters,
+        );
+        s.suggestions = vec![
+            suggestion("enable_cargo", false),
+            Suggestion {
+                unused: true,
+                ..suggestion("enable_godot", false)
+            },
+        ];
+        let mut st = state(s);
+        let godot = |st: &State<'_>| row_value(&st.session.rows, "enable_godot");
+
+        preaccept_recommended(&mut st);
+        st.screen = Screen::Suggestions;
+        assert!(suggestions_key(&mut st, KeyCode::Char('a')).is_none());
+        assert_eq!(
+            row_value(&st.session.rows, "enable_cargo").as_deref(),
+            Some("true")
+        );
+        assert_eq!(godot(&st).as_deref(), Some("false"));
+        let shot = screenshot(&mut st, Screen::Suggestions);
+        assert!(shot.contains("not used here"), "{shot}");
+        assert!(shot.contains("accept what you use"), "{shot}");
+
+        st.sugg_list.select(Some(1));
+        assert!(suggestions_key(&mut st, KeyCode::Char(' ')).is_none());
+        assert_eq!(godot(&st).as_deref(), Some("true"));
     }
 
     #[test]
