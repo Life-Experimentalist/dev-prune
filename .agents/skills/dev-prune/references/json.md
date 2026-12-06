@@ -76,6 +76,13 @@ The fields worth reading first:
 | `results[].fix_command` | present only on `lockfile_error`, and only when the fix is one mechanical command you may run unattended |
 | `repositories[].state` (status) | `candidate`, `active`, `ignored`, `no_bloat`, `path_missing`, `config_error` |
 | `repositories[].error` | the parse failure, present only on `config_error` |
+| `repositories[].state` = `untrusted_owner` (status) | Git refuses the folder because another account owns it. `why_not_candidate` says so and names `devp trust --fix-ownership`, which you offer after showing the list and never run unasked |
+| `repositories[].why_not_candidate` (status) | a sentence when a prune would leave the repository alone, `null` for a candidate. Quote it for "why isn't it cleaning this" |
+| `repositories[].restore_command` (status) | the command that puts its dependencies back, `null` when there is nothing to put back |
+| `repositories[].identity`, `.volume{id,label}`, `.missing_since` (status) | root-commit identity (`null` before 1.4.0), the drive it was last seen on, and when its path went missing (RFC 3339, `null` while present) |
+| `repositories[].lockfiles[]`, `.commits_per_week`, `.largest[]` (status) | lockfiles found per adapter (`adapter`, `files`), 26 weekly commit counts oldest first (`null` if Git would not read the history), and the biggest packages inside the bloat (`name`, `bytes`) |
+| `last_scheduled_pass` (status) | the last unattended pass: `state` (`running`, `finished`, `failed`, `skipped`), `started_at`, `finished_at`, `message`, `devp_version`, `bytes_freed` and `repositories[]` with `path`, `directory`, `adapter`, `outcome` (`pruned`, `skipped`, `failed`) and `reason`. Absent until one has been recorded; a manual run never writes it |
+| `git_ownership` (run) | `paths`, `fix_command` and `needs_consent` (always `true`) for repositories Git will not read. Show `paths` and ask before running `fix_command` |
 | `inactive[]` / `totals.inactive_repositories` (status) | repositories on a drive that is not connected (`path`, `drive`). They are not in `repositories[]` and not in any other total, were not examined, and are never pruned or dropped; they return on their own with the drive. Tell the user the drive is unplugged rather than that anything is wrong |
 | `totals.reclaimable_bytes` | the number to quote back to the user |
 | `totals.restore_estimate` / `repositories[].restore_estimate_secs` | how long putting it back would take, from restores timed on *this* machine, `null` until there is one. Never quote it as a whole answer unless `covered_bytes` equals `totals.reclaimable_bytes` |

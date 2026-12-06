@@ -6,7 +6,7 @@ The integrations install themselves: at install time, and again on the first com
 after an upgrade if anything went missing. `devp setup` is that same pass run by hand,
 and `devp setup --status` reports without changing anything.
 
-It installs five things, the `devp` second binary, the exported `SKILL.md`, global Git
+It installs five things, the `devp` second binary, the exported skill (`SKILL.md` plus its `references/` folder, kept current by the setup pass), global Git
 auto-registration hooks (`post-commit`, `post-checkout`, `post-merge`, each running
 `dev-prune link . --quiet` in the background), the OS scheduler (`schtasks` on Windows, a
 LaunchAgent on macOS, a systemd user timer on Linux) running `dev-prune run --yes
@@ -68,3 +68,9 @@ run accepts the setup walkthrough, quitting that installs nothing, durably. For 
 and CI, `DEV_PRUNE_NO_AUTO_SETUP=1` overrides all five with no config file, the same
 variable the install scripts read, so setting it once covers install time and every run
 after it.
+
+## What the scheduler did
+
+The scheduled pass records itself in the config directory. `devp daemon status` prints when the last pass ran, how it ended (`finished`, `failed`, `skipped`, or `running`) and the first few repositories that failed. `devp doctor` prints the same, and `devp doctor <repository>` says what the last pass did with that one. `devp status --json` carries it as `last_scheduled_pass`. The full lines are in `scheduler.log` (and `scheduler.log.1`), and the structured record is `last-scheduled-pass.json`. A manual `devp run` writes neither. Answer "did it run last night" from these before anything else.
+
+The registered entry also follows the settings: `devp config set check_interval_days <n>` updates the real schedule, and when the entry has drifted (a changed interval, a moved binary, an old description) `devp doctor` and `devp daemon status` say what differs and `devp setup` or `devp doctor --fix` patch it. Run `devp daemon install` if the status says the scheduler refused an update.

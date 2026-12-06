@@ -71,7 +71,7 @@ Open this for any config key, per-repository file, or declared directory.
 | `auto_config` | `false` | Whether `link`/`init` write a default `.devprune.json` into repositories they register |
 | `auto_daemon` | `true` | Whether that pass may register the OS scheduler |
 | `auto_discover` | `true` | Whether the scheduled background pass (`devp run --daemon`) looks for unregistered repositories by itself, using the same roots as `devp init --auto`, and registers what it finds. A manual `devp run` never does. Registering is not pruning, a discovered repository still waits for `idle_days` and still needs a lockfile to prove every candidate directory rebuildable, and a repository holding an `ignore.devprune.json` is never registered. `devp config set auto_discover false` turns it off |
-| `check_interval_days` | `2` | How often the OS scheduler runs |
+| `check_interval_days` | `2` | How often the OS scheduler runs. Saving it updates the registered schedule too, and `devp setup` or `devp doctor --fix` repair an entry that drifted |
 | `auto_hooks` | `true` | Whether that pass may install global Git hooks |
 | `auto_hooks_chain` | `false` | Whether unattended setup may take a `core.hooksPath` another tool holds, forwarding every hook on to it. Off by default: that setting is one slot, global to the machine, and taking it rewires husky, pre-commit or lefthook for every repository the user has |
 

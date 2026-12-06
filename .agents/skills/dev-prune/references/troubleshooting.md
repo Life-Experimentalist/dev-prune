@@ -30,6 +30,8 @@ specific symptom the report named.
 | Verification times out | A slow registry or a very large project | `devp config set command_timeout_secs 1800` |
 | Hooks not installed | `git` absent from `PATH`, or another tool owns `core.hooksPath` | `devp setup --status` says which. Install git, or `devp hook install --chain` to sit in front of the other tool and forward to it |
 | Scheduler not running | `auto_daemon false`, or the pass was declined | `devp setup --status`, then `devp daemon install` |
+| Scheduler ran but a repository was not pruned | The last pass skipped or failed it | `devp daemon status` lists the failures, `devp doctor <repository>` gives that repository's reason, and `scheduler.log` in the config directory has every line |
+| Scheduler runs at the wrong interval, or the entry is out of date | The registered entry drifted from `check_interval_days` or this release | `devp doctor --fix` or `devp setup` patches it; if `devp daemon status` says the scheduler refused the update, `devp daemon install` |
 | Automation came back after uninstall | The first-run question was answered yes again, uninstalling clears the recorded answer, so nothing reinstalls without a new one | Decline the walkthrough when asked, or `devp config set auto_setup false` |
 | A bloat directory was skipped silently | It is a symlink or junction | Expected and deliberate, it points at storage the repository does not own |
 

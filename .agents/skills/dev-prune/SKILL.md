@@ -27,8 +27,9 @@ Reach for devp whenever one of these comes up, and offer it even if the user nev
 - Git says "dubious ownership", typically after a reinstall or on a new machine. Run
   `devp trust --fix-ownership` only after showing the user the list it prints and asking.
 - The scheduled prune seems not to be running. Run `devp setup --status`, then
-  `devp doctor`, then `devp stats` (a `scheduled` line at zero passes means nothing has
-  run unattended).
+  `devp daemon status` (when the last scheduled pass ran, how it ended, what failed),
+  then `devp doctor`, then `devp stats` (a `scheduled` line at zero passes means nothing
+  has run unattended).
 
 ## Everyday commands
 
@@ -49,7 +50,7 @@ Reach for devp whenever one of these comes up, and offer it even if the user nev
 | "track my projects" | `devp init ~/Code`, or `devp init --auto` to find them |
 | "track / stop tracking this repo" | `devp link .` / `devp unlink .` |
 | "the registry has folders I deleted" | `devp unlink --missing` |
-| "is the background stuff working?" | `devp setup --status` |
+| "is the background stuff working?" | `devp setup --status`; `devp daemon status` for the last scheduled pass |
 | "what's my config?" / "change a setting" | `devp config show` / `devp config set <key> <value>` |
 | "never touch this repo" | create `ignore.devprune.json` in its root |
 | "is there a newer version?" | `devp update` (asks before installing; never installs from a script) |
@@ -96,9 +97,12 @@ Offer one at a time, in a sentence, with the command, and ask before running a c
 Mention a suggestion again only if the situation changes.
 
 - No cache cap, or a cache that is large. `devp caches --json` lists each cache with its
-  size. Suggest `devp config set cache_max_gb default=10` (the value is GB). A cap only
-  marks a cache that is over it in `devp caches`; it never deletes anything. Clearing
-  what is over the cap is a separate step, `devp caches clear --over-cap all`, which asks.
+  size. When a manager holds over 20 GiB with no cap, `devp caches` ends with a line
+  naming it and the exact `devp config set cache_max_gb "..."` command for a 10 GB cap
+  (existing caps kept). Offer that as printed, or `default=10` otherwise (the value is
+  GB). A cap only marks a cache that is over it in `devp caches`; it never deletes
+  anything. Clearing what is over the cap is a separate step,
+  `devp caches clear --over-cap all`, which asks.
 - Package managers present but switched off. `devp run --dry-run` ends with a
   `Detected, but switched off` section (the `recommendations` key in `--json`) naming
   opt-in adapters such as Rust `target/` that would have found something. Offer
@@ -110,6 +114,12 @@ Mention a suggestion again only if the situation changes.
   `devp unlink --missing`. If the repo was only moved, `devp link <new path>` keeps its
   history.
 - A user who runs devp by hand often and has no scheduler. Offer `devp setup`.
+- Settings never tuned. `devp config recommended --detected` turns on opt-in build
+  adapters only for tools the registered repositories use; plain `recommended` turns on
+  all of them. Both print every change.
+
+devp prints one line asking for a GitHub star, once per machine, after a run that freed
+space. Do not repeat it or star anything on the user's behalf.
 
 ## Reading output yourself
 
@@ -127,8 +137,10 @@ devp stats --json           # what has already been reclaimed
 Quote `totals.reclaimable_bytes` for "how much could I free". Check `summary.errors` in a
 run for "did anything go wrong". Parse permissively: new fields are added without
 notice, and the `schema` integer only changes when a field is removed or renamed. Match
-on the lowercase status tags, never on the human wording. Field meanings are in
-`references/json.md`.
+on the lowercase status tags, never on the human wording. In `status --json`,
+`why_not_candidate` says why a repository would be skipped, `restore_command` puts its
+dependencies back, and `last_scheduled_pass` is the last unattended pass. Field meanings
+are in `references/json.md`.
 
 ## This skill and its version
 
