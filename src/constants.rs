@@ -839,6 +839,14 @@ pub const PROJECT_REPO_CONFIG_FILE: &str = "project.devprune.json";
 /// keeps the filter, the engine and the report agreeing on the spelling.
 pub const DECLARED_ADAPTER_NAME: &str = "declared";
 
+/// Directory names no adapter and no declaration may ever delete, wherever they sit.
+///
+/// `.remember` holds an agent's notes and the scripts that read them: nothing rebuilds
+/// it from a lockfile, and a `__pycache__` or virtualenv found beneath it belongs to
+/// those scripts. A user adds their own never-prune paths to `prunable.exclude` in
+/// `.devprune.json`; this list is only the part that applies to everybody.
+pub const PROTECTED_DIR_NAMES: &[&str] = &[".remember"];
+
 /// Public URL for the JSON Schema used by IDEs for .devprune.json IntelliSense.
 pub const JSON_SCHEMA_URL: &str = "https://devprune.vkrishna04.me/schemas/v1/devprune.schema.json";
 

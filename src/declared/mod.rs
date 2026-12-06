@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::config::{DeclaredDir, Prunable};
+use crate::constants;
 use crate::scanner::git;
 
 mod make;
@@ -104,6 +105,19 @@ fn resolve_within(repo_path: &Path, declared: &Prunable, ceiling: Duration) -> V
         if excluded.contains(&key(&entry.path)) {
             continue;
         }
+        // Declaring a protected path does not unprotect it, and the refusal is spoken:
+        // unlike an exclusion, nobody asked for this one.
+        if is_protected(repo_path, &repo_path.join(&entry.path), &declared.exclude) {
+            out.push(Declaration::Refused {
+                label: entry.path.clone(),
+                reason: format!(
+                    "`{}` is, or holds, a path dev-prune never deletes (`.remember`, or one \
+                     named in `prunable.exclude`). Left alone.",
+                    entry.path
+                ),
+            });
+            continue;
+        }
         if stalled.get() {
             out.push(Declaration::Refused {
                 label: entry.path.clone(),
@@ -125,6 +139,52 @@ fn resolve_within(repo_path: &Path, declared: &Prunable, ceiling: Duration) -> V
         }
     }
     out
+}
+
+/// Whether a directory an adapter or a declaration found must be left alone.
+///
+/// The one gate in front of every place that turns a directory into something to
+/// delete or to report as reclaimable. It answers yes when:
+///
+/// - any component of the repository-relative path is a name in
+///   [`constants::PROTECTED_DIR_NAMES`], so a `__pycache__` inside `.remember/` is as
+///   safe as `.remember` itself;
+/// - one of those names sits directly inside the directory, since removing the parent
+///   removes it;
+/// - the path is one `prunable.exclude` names, or lies inside one, or contains one.
+///   Excluding `packages/api` therefore keeps its `node_modules`, and excluding
+///   `target/keep` keeps `target` whole.
+///
+/// A `.remember` nested deeper than one level under a candidate is not looked for: that
+/// would mean walking a `node_modules`, and nothing writes one there.
+pub(crate) fn is_protected(repo_path: &Path, dir: &Path, exclude: &[String]) -> bool {
+    let relative = dir.strip_prefix(repo_path).unwrap_or(dir);
+    let parts: Vec<String> = relative
+        .components()
+        .filter_map(|part| match part {
+            std::path::Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    let is_protected_name = |name: &str| {
+        constants::PROTECTED_DIR_NAMES
+            .iter()
+            .any(|p| name.eq_ignore_ascii_case(p))
+    };
+    if parts.iter().any(|part| is_protected_name(part))
+        || constants::PROTECTED_DIR_NAMES
+            .iter()
+            .any(|name| dir.join(name).exists())
+    {
+        return true;
+    }
+    let candidate = parts.join("/");
+    exclude.iter().map(|raw| key(raw)).any(|excluded| {
+        !excluded.is_empty()
+            && (candidate == excluded
+                || candidate.starts_with(&format!("{excluded}/"))
+                || excluded.starts_with(&format!("{candidate}/")))
+    })
 }
 
 /// The comparable spelling of a declared or excluded path.
@@ -590,6 +650,57 @@ mod tests {
             rebuild: rebuild.to_string(),
             why: None,
         }
+    }
+
+    #[test]
+    fn dot_remember_is_protected_wherever_it_sits_in_the_path() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        assert!(is_protected(root, &root.join(".remember"), &[]));
+        assert!(is_protected(root, &root.join(".remember/__pycache__"), &[]));
+        assert!(is_protected(root, &root.join("a/.remember/.venv"), &[]));
+        assert!(is_protected(root, &root.join("a/.REMEMBER/x"), &[]));
+        assert!(!is_protected(root, &root.join("a/node_modules"), &[]));
+        assert!(!is_protected(root, &root.join("a/remember"), &[]));
+    }
+
+    #[test]
+    fn a_directory_holding_dot_remember_directly_is_protected_whole() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("cache/.remember")).unwrap();
+        fs::create_dir_all(root.join("other")).unwrap();
+        assert!(is_protected(root, &root.join("cache"), &[]));
+        assert!(!is_protected(root, &root.join("other"), &[]));
+    }
+
+    #[test]
+    fn exclude_protects_the_path_below_it_and_the_parent_above_it() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        let exclude = vec!["packages/api/".to_string(), "./target/keep".to_string()];
+        assert!(is_protected(root, &root.join("packages/api"), &exclude));
+        assert!(is_protected(
+            root,
+            &root.join("packages/api/node_modules"),
+            &exclude
+        ));
+        assert!(is_protected(root, &root.join("target"), &exclude));
+        assert!(!is_protected(root, &root.join("packages/web"), &exclude));
+        assert!(!is_protected(root, &root.join("packages"), &[]));
+    }
+
+    #[test]
+    fn declaring_dot_remember_is_refused_aloud() {
+        let tmp = TempDir::new().unwrap();
+        fs::create_dir_all(tmp.path().join(".remember")).unwrap();
+        let prunable = one(declared(".remember", "echo not needed"));
+        let outcomes = resolve(tmp.path(), &prunable);
+        assert!(
+            matches!(outcomes.as_slice(), [Declaration::Refused { reason, .. }] if reason.contains(".remember")),
+            "got {} outcomes",
+            outcomes.len()
+        );
     }
 
     /// One declaration and nothing excluded — the shape most of these tests want.
