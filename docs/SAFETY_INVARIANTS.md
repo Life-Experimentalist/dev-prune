@@ -229,7 +229,7 @@ Some consequences worth spelling out:
 ### 3. Hybrid Inactivity Solver (`git log` + Source File `mtime`)
 To prevent deleting build artifacts in active projects where a developer has uncommitted local work:
 1. `dev-prune` queries `git log -1 --format=%ct` for last commit timestamp.
-2. It walks the source directory tree scanning source file `mtime` modification timestamps (excluding bloat dirs and `.git`).
+2. It walks the source directory tree scanning source file `mtime` modification timestamps (excluding bloat dirs, `.git`, and any nested checkout such as a submodule or an agent worktree, which has its own activity).
 3. It computes `max(last_commit_time, latest_source_mtime)`.
 If the activity timestamp is less than `idle_days` old (default 15 days), the project is considered **Active** and protected.
 

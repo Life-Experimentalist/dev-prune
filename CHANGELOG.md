@@ -5,6 +5,20 @@ All notable changes to `dev-prune` (`devp`) will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **`devp status` and `devp run` are fast again on projects that keep agent worktrees
+  inside them.** Checking whether a repository is idle read every file of every nested
+  checkout, so a project with a `.claude/worktrees` folder full of clones was walked
+  hundreds of thousands of files deep: one such project took over three minutes to appear
+  in `devp status`. Nested checkouts (submodules, nested clones, linked worktrees) are now
+  skipped, since they are repositories with their own activity and are tracked on their
+  own. The same project now answers in seconds. If you were relying on edits inside a
+  nested checkout to keep its parent from going idle, track the nested checkout with
+  `devp link` instead.
+
 ## [1.25.0] - 2026-12-06
 
 ### Added
