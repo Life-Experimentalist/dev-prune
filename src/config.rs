@@ -530,6 +530,13 @@ pub struct RepoEntry {
     /// The volume's label when `volume_id` was recorded. Shown to people, never matched on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume_label: Option<String>,
+    /// The Git directory of the repository this entry is a linked worktree of, recorded
+    /// while the worktree was last seen healthy. A deleted folder takes its `.git`
+    /// pointer with it, so this is the only way left to ask Git whether the worktree was
+    /// removed. Absent for ordinary clones and for registries written before this field
+    /// existed; older binaries ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_git_dir: Option<PathBuf>,
 }
 
 impl RepoEntry {
@@ -545,6 +552,7 @@ impl RepoEntry {
             missing_since: None,
             volume_id: None,
             volume_label: None,
+            main_git_dir: None,
         }
     }
 }
@@ -638,6 +646,80 @@ fn classify_path(path: &Path) -> PathState {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => PathState::Orphan,
         Err(_) => PathState::Healthy,
     }
+}
+
+/// The Git directory of the repository `path` is a linked worktree of, or `None` for
+/// anything else: an ordinary clone, a submodule, a pointer that cannot be followed.
+fn main_git_dir_of(path: &Path) -> Option<PathBuf> {
+    if !path.join(".git").is_file() {
+        return None;
+    }
+    let private = crate::commands::link::linked_gitdir(path)?;
+    // Only a worktree's private directory has both files; a submodule's does not, even
+    // for a submodule that sits in a folder called `worktrees`.
+    if !private
+        .join(constants::GIT_WORKTREE_COMMONDIR_FILE)
+        .is_file()
+        || !private.join(constants::GIT_WORKTREE_GITDIR_FILE).is_file()
+    {
+        return None;
+    }
+    let private = private.canonicalize().ok()?;
+    let records = private.parent()?;
+    if records.file_name()? != constants::GIT_WORKTREES_DIR {
+        return None;
+    }
+    records.parent().map(Path::to_path_buf)
+}
+
+/// `path` with as much of it resolved as still exists, so that a deleted folder spelled
+/// through a junction, a symlink or a short name still compares equal to itself. A miss
+/// here would read a worktree Git still lists as one it has forgotten.
+fn resolve_existing(path: &Path) -> PathBuf {
+    let path = lexical_absolute(path);
+    for base in path.ancestors() {
+        if let Ok(real) = base.canonicalize()
+            && let Ok(rest) = path.strip_prefix(base)
+        {
+            return real.join(rest);
+        }
+    }
+    path
+}
+
+/// Whether Git has forgotten the worktree that was at `path`: its main repository can be
+/// read and no worktree record there points at it. Anything that cannot be read means
+/// "not known", which is never "forgotten".
+fn git_forgot_worktree(path: &Path, main_git: &Path) -> bool {
+    // A main repository on another drive is left to the long grace period: the volume
+    // checks cover this entry's drive only, so nothing proves that what answers at the
+    // other path is still that repository.
+    let drive = |p: &Path| crate::volume::display_root(&volume_root(p));
+    if drive(main_git) != drive(path) || !main_git.join(constants::GIT_HEAD_FILE).is_file() {
+        return false;
+    }
+    let records = match fs::read_dir(main_git.join(constants::GIT_WORKTREES_DIR)) {
+        Ok(records) => records,
+        // Git removes the directory along with the last worktree.
+        Err(e) => return e.kind() == std::io::ErrorKind::NotFound,
+    };
+    let wanted = resolve_existing(&path.join(".git"));
+    for record in records {
+        let Ok(record) = record else {
+            return false;
+        };
+        let Ok(pointer) =
+            fs::read_to_string(record.path().join(constants::GIT_WORKTREE_GITDIR_FILE))
+        else {
+            return false;
+        };
+        // Relative under Git's `worktree.useRelativePaths`, against the record itself.
+        let listed = record.path().join(pointer.trim());
+        if loose_path_eq(&resolve_existing(&listed), &wanted) {
+            return false;
+        }
+    }
+    true
 }
 
 /// What one volume root looks like right now.
@@ -874,7 +956,8 @@ fn absence_is_trustworthy(path: &Path, liveness: &Liveness) -> bool {
 pub struct HealReport {
     /// Entries merged, re-pointed or dropped as ephemeral worktrees.
     pub healed: usize,
-    /// Entries dropped because they stayed missing past the grace period.
+    /// Entries dropped because they stayed missing past their grace period, which is
+    /// short for a linked worktree Git no longer lists.
     pub expired: Vec<PathBuf>,
     /// Entries whose drive is not connected (or is now another volume), left in place
     /// and untouched. Never dropped, whatever the length of the absence.
@@ -2211,6 +2294,12 @@ impl Registry {
     /// volume is present, and the path is verifiably absent rather than unreadable. The
     /// stamp is cleared if the path comes back. Only `registry.json` is ever changed.
     ///
+    /// A linked worktree is the one shorter wait. Git runs no hook when a worktree or a
+    /// repository is deleted, so this pass is where it is noticed: while the worktree is
+    /// healthy its main Git directory is recorded, and once the folder is gone and that
+    /// repository no longer lists it, [`constants::REMOVED_WORKTREE_GRACE_DAYS`] is
+    /// enough. The same volume and absence checks apply.
+    ///
     /// Existence is read once up front, volume by volume, instead of once per entry per
     /// dead entry.
     pub fn heal(&mut self, now: DateTime<Utc>) -> HealReport {
@@ -2297,6 +2386,15 @@ impl Registry {
                     let root = liveness.root_of(path);
                     if let Some(entry) = self.repositories.get_mut(path) {
                         if entry.missing_since.take().is_some() {
+                            report.dirty = true;
+                        }
+                        // Learned now, while the folder is there to say it. A pointer
+                        // that cannot be followed today keeps what was learned before.
+                        let main = main_git_dir_of(path);
+                        if (main.is_some() || path.join(".git").is_dir())
+                            && entry.main_git_dir != main
+                        {
+                            entry.main_git_dir = main;
                             report.dirty = true;
                         }
                         if let Some(status) = root
@@ -2440,6 +2538,7 @@ impl Registry {
                     updated_entry.identity = crate::scanner::git::repo_identity(&new_path);
                 }
                 updated_entry.missing_since = None;
+                updated_entry.main_git_dir = None;
                 self.repositories.remove(&dead_path);
                 // `last_added_repos` is the batch `devp undo` unlinks. A healed entry
                 // was never added by the user's last link, so it must not become
@@ -2568,6 +2667,8 @@ impl Registry {
         }
         let mut moved = self.repositories.remove(old)?;
         moved.missing_since = None;
+        // Spelled with the old drive; the next healthy pass reads it again.
+        moved.main_git_dir = None;
         if let Some(label) = view.label_at(root) {
             moved.volume_label = Some(label);
         }
@@ -2626,10 +2727,20 @@ impl Registry {
             return;
         };
         let waited = now.signed_duration_since(since);
-        if waited < chrono::Duration::days(constants::MISSING_ENTRY_GRACE_DAYS) {
+        let gone = liveness.state(path) == PathState::Missing;
+        // A worktree Git has stopped listing was removed on purpose, so it does not wait
+        // out the month meant for folders that may come back.
+        let removed_worktree = gone
+            && waited >= chrono::Duration::days(constants::REMOVED_WORKTREE_GRACE_DAYS)
+            && entry
+                .main_git_dir
+                .as_deref()
+                .is_some_and(|main| git_forgot_worktree(path, main));
+        if !removed_worktree && waited < chrono::Duration::days(constants::MISSING_ENTRY_GRACE_DAYS)
+        {
             return;
         }
-        if liveness.state(path) == PathState::Missing && !absence_is_trustworthy(path, liveness) {
+        if gone && !absence_is_trustworthy(path, liveness) {
             return;
         }
         self.repositories.remove(path);
@@ -4299,6 +4410,169 @@ mod tests {
         assert_eq!(late.expired, vec![key.clone()]);
         assert!(!reg.repositories.contains_key(&key));
         assert!(wt.exists(), "the registry is all that is ever changed");
+    }
+
+    /// A main repository with a linked worktree `wt` beside it, and a registry holding
+    /// only the worktree, healed once so it has been seen healthy.
+    fn registry_with_worktree(tmp: &TempDir, view: &dyn VolumeView) -> (Registry, PathBuf) {
+        let main = tmp.path().join("main");
+        real_repo(&main, "worktree-main");
+        add_worktree(tmp, "wt");
+        let key = canonical_key(&tmp.path().join("wt"));
+        let mut reg = Registry::default();
+        reg.repositories.insert(key.clone(), RepoEntry::new());
+        reg.heal_with(Utc::now(), view);
+        assert_eq!(
+            reg.repositories[&key].main_git_dir,
+            Some(canonical_key(&main.join(".git")))
+        );
+        (reg, key)
+    }
+
+    fn add_worktree(tmp: &TempDir, name: &str) {
+        let path = tmp.path().join(name);
+        git_ok(
+            &tmp.path().join("main"),
+            &["worktree", "add", "-q", path.to_str().unwrap(), "-b", name],
+        );
+    }
+
+    fn remove_worktree(tmp: &TempDir) {
+        let path = tmp.path().join("wt");
+        git_ok(
+            &tmp.path().join("main"),
+            &["worktree", "remove", "--force", path.to_str().unwrap()],
+        );
+    }
+
+    /// Whether the entry is still listed after a pass that starts its clock and another
+    /// once the short worktree wait has gone by.
+    fn survives_the_short_wait(reg: &mut Registry, key: &Path, view: &dyn VolumeView) -> bool {
+        let t0 = Utc::now();
+        reg.heal_with(t0, view);
+        reg.heal_with(
+            t0 + chrono::Duration::days(constants::REMOVED_WORKTREE_GRACE_DAYS + 1),
+            view,
+        );
+        reg.repositories.contains_key(key)
+    }
+
+    #[test]
+    fn a_removed_worktree_is_dropped_after_a_short_wait() {
+        // With and without another worktree left: Git deletes its whole list of records
+        // along with the last one.
+        for keeps_a_sibling in [false, true] {
+            let tmp = TempDir::new().unwrap();
+            let view = FakeVolumes::default();
+            let (mut reg, key) = registry_with_worktree(&tmp, &view);
+            if keeps_a_sibling {
+                add_worktree(&tmp, "sibling");
+            }
+            remove_worktree(&tmp);
+
+            let t0 = Utc::now();
+            let first = reg.heal_with(t0, &view);
+            assert!(first.expired.is_empty(), "the first sight starts the clock");
+            let early = reg.heal_with(t0 + chrono::Duration::hours(23), &view);
+            assert!(early.expired.is_empty());
+
+            let late = reg.heal_with(
+                t0 + chrono::Duration::days(constants::REMOVED_WORKTREE_GRACE_DAYS),
+                &view,
+            );
+            assert_eq!(late.expired, vec![key.clone()], "{keeps_a_sibling}");
+            assert!(!reg.repositories.contains_key(&key));
+        }
+    }
+
+    #[test]
+    fn a_worktree_deleted_by_hand_is_kept_while_git_still_lists_it() {
+        let tmp = TempDir::new().unwrap();
+        let view = FakeVolumes::default();
+        let (mut reg, key) = registry_with_worktree(&tmp, &view);
+        fs::remove_dir_all(tmp.path().join("wt")).unwrap();
+
+        assert!(survives_the_short_wait(&mut reg, &key, &view));
+
+        // However the record spells it: relative, as Git writes it under
+        // `worktree.useRelativePaths`, or through a link to a folder above it.
+        let record = tmp.path().join("main/.git/worktrees/wt/gitdir");
+        fs::write(&record, "../../../../wt/.git\n").unwrap();
+        assert!(survives_the_short_wait(&mut reg, &key, &view));
+
+        let elsewhere = TempDir::new().unwrap();
+        let alias = elsewhere.path().join("alias");
+        link_dir(tmp.path(), &alias);
+        fs::write(&record, format!("{}\n", alias.join("wt/.git").display())).unwrap();
+        assert!(survives_the_short_wait(&mut reg, &key, &view));
+    }
+
+    /// A second name for `target`: a junction on Windows, which needs no privilege.
+    fn link_dir(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        assert!(
+            std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .args([link, target])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+
+    #[test]
+    fn a_removed_worktree_on_an_unplugged_drive_is_kept() {
+        let tmp = TempDir::new().unwrap();
+        let plugged = FakeVolumes::default().drive_of(tmp.path(), Some(VOL_A));
+        let (mut reg, key) = registry_with_worktree(&tmp, &plugged);
+        assert_eq!(reg.repositories[&key].volume_id.as_deref(), Some(VOL_A));
+        remove_worktree(&tmp);
+
+        // Another disk answers where this entry's drive was.
+        let other = FakeVolumes::default().drive_of(tmp.path(), Some(VOL_B));
+        assert!(survives_the_short_wait(&mut reg, &key, &other));
+        let year = reg.heal_with(Utc::now() + chrono::Duration::days(365), &other);
+        assert_eq!(year.inactive, vec![key.clone()]);
+        assert!(reg.repositories.contains_key(&key));
+    }
+
+    #[test]
+    fn a_removed_worktree_whose_own_drive_is_not_connected_is_never_dropped() {
+        let tmp = TempDir::new().unwrap();
+        let view = FakeVolumes::default();
+        let (mut reg, key) = registry_with_worktree(&tmp, &view);
+        remove_worktree(&tmp);
+
+        // The entry now lives where no volume is mounted, as after unplugging its drive,
+        // while its main repository can still be read and no longer lists it.
+        let away = absent_volume_paths(1).remove(0);
+        let mut entry = reg.repositories.remove(&key).unwrap();
+        entry.missing_since = Some(Utc::now() - chrono::Duration::days(10));
+        reg.repositories.insert(away.clone(), entry);
+
+        let report = reg.heal_with(Utc::now() + chrono::Duration::days(365), &view);
+        assert!(report.expired.is_empty());
+        assert_eq!(report.inactive, vec![away.clone()]);
+        assert!(reg.repositories.contains_key(&away));
+    }
+
+    #[test]
+    fn a_worktree_whose_main_repository_cannot_be_read_waits_the_long_period() {
+        let tmp = TempDir::new().unwrap();
+        let view = FakeVolumes::default();
+        let (mut reg, key) = registry_with_worktree(&tmp, &view);
+        remove_worktree(&tmp);
+
+        fs::rename(tmp.path().join("main"), tmp.path().join("main-away")).unwrap();
+        assert!(survives_the_short_wait(&mut reg, &key, &view));
+
+        // The same when the main repository sits on a drive that is not connected.
+        reg.repositories.get_mut(&key).unwrap().main_git_dir =
+            Some(absent_volume_paths(1).remove(0).join(".git"));
+        assert!(survives_the_short_wait(&mut reg, &key, &view));
     }
 
     #[test]

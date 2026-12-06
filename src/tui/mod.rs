@@ -20,11 +20,40 @@ use crossterm::terminal::{
 };
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
+use ratatui::layout::Rect;
+use ratatui::widgets::{Scrollbar, ScrollbarOrientation, ScrollbarState};
 
 pub mod config_view;
 pub mod mouse;
 pub mod selection_view;
+mod status_columns;
 pub mod status_view;
+
+/// A scrollbar down the right edge of `area`. Its thumb touches the bottom arrow when
+/// `offset` reaches `max_offset`, which is how the end of a list shows.
+fn vertical_scrollbar(
+    frame: &mut ratatui::Frame,
+    area: Rect,
+    offset: usize,
+    max_offset: usize,
+    visible: usize,
+) {
+    let mut state = ScrollbarState::new(max_offset + 1)
+        .position(offset)
+        .viewport_content_length(visible);
+    frame.render_stateful_widget(
+        Scrollbar::new(ScrollbarOrientation::VerticalRight),
+        area,
+        &mut state,
+    );
+}
+
+/// Which rows of a list that does not fit are on screen, and whether that is the end.
+fn row_position(first: usize, visible: usize, total: usize) -> String {
+    let last = (first + visible).min(total);
+    let end = if last == total { " (end)" } else { "" };
+    format!(" rows {}-{last} of {total}{end} ", first + 1)
+}
 
 /// Whether a full-screen view can be opened, and should be.
 ///

@@ -362,7 +362,10 @@ pub fn registered_exe_path() -> Option<PathBuf> {
 /// Install the hooks, printing the result and the caveats.
 pub fn run_install(chain: bool) -> Result<()> {
     let dir = hooks_dir()?;
-    install_with(chain)?;
+    // Several `git config` calls, each a process spawn that antivirus can hold up.
+    output::while_waiting(true, "Installing the global Git hooks", || {
+        install_with(chain)
+    })?;
 
     output::print_header("dev-prune Non-Blocking Git Hooks");
     output::print_success(&format!(
@@ -578,6 +581,11 @@ fn remove_hook_files(dir: &Path) {
 
 /// Uninstall non-blocking global Git hooks.
 pub fn run_uninstall() -> Result<()> {
+    // Every message below goes through `output::print_*`, which lands above the line.
+    output::while_waiting(true, "Removing the global Git hooks", remove_hooks)
+}
+
+fn remove_hooks() -> Result<()> {
     // Only clear the setting if it still points at us. Blindly unsetting would delete
     // a value the user set for something else entirely.
     let dir = hooks_dir()?;
@@ -668,13 +676,15 @@ pub fn run_uninstall() -> Result<()> {
 pub fn run_status() -> Result<()> {
     let dir = hooks_dir()?;
 
-    if !git_available() {
+    // Asked before the first line is printed, because a waiting line cannot share the
+    // terminal with a half-written one.
+    let Some(configured) = output::while_waiting(true, "Asking Git for core.hooksPath", || {
+        git_available().then(global_hooks_path)
+    }) else {
         output::print_header("dev-prune Git Hooks Status");
         output::print_error(GIT_MISSING_HELP);
         return Ok(());
-    }
-
-    let configured = global_hooks_path();
+    };
     let on_disk = HOOKS.iter().all(|hook| dir.join(hook).exists());
 
     // Both halves must hold. Hook files with `core.hooksPath` pointing elsewhere are

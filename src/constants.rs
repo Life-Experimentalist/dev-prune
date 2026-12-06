@@ -205,6 +205,10 @@ pub const RECOMMENDED_CACHE_MAX_GB: u64 = 10;
 /// what it does without a legend.
 pub const CACHE_CAP_DEFAULT_KEY: &str = "default";
 
+/// A size in gigabytes typed without a unit that is probably meant as megabytes, from
+/// this value up. Writing `G` after it settles the question.
+pub const CACHE_SIZE_LOOKS_LIKE_MB: u64 = 500;
+
 /// What the first run suggests for `cache_max_gb`.
 ///
 /// [`RECOMMENDED_CACHE_MAX_GB`] written out, because the suggestion table holds
@@ -237,7 +241,7 @@ pub const DEFAULT_AUTO_FOLLOW_DRIVES: bool = true;
 /// Shown while `devp trust` and the configurator ask the OS about the scheduler and
 /// Git hooks, then overwritten in place. Kept here because its width is what the
 /// erase writes over, so the two must not be able to drift apart.
-pub const READING_MACHINE: &str = "Reading this machine (scheduler, Git hooks)...";
+pub const READING_MACHINE: &str = "Reading this machine (scheduler, Git hooks)";
 
 /// Default interval in days between background daemon prune runs.
 pub const DEFAULT_CHECK_INTERVAL_DAYS: u64 = 2;
@@ -847,6 +851,24 @@ pub const CLAUDE_HOME_DIR: &str = ".claude";
 /// Subdirectory of an agent's home where Agent Skills live, one directory per skill.
 pub const AGENT_SKILLS_SUBDIR: &str = "skills";
 
+/// The skill's entry file, in the config directory and in every agent's skill directory.
+pub const SKILL_FILE_NAME: &str = "SKILL.md";
+
+/// What dev-prune last wrote into a skill directory: its version and each file's SHA-256.
+///
+/// It is how a later release tells a file it wrote (safe to remove once the layout drops
+/// it) from one the user put there (never touched).
+pub const SKILL_MANIFEST_FILENAME: &str = "skill-manifest.json";
+
+/// Bumped only when a reader of the manifest would have to change.
+pub const SKILL_MANIFEST_SCHEMA: u32 = 1;
+
+/// Overrides the home directory used to find agent skill directories.
+///
+/// `dirs::home_dir` ignores `HOME` and `USERPROFILE` on Windows, so a test that wants an
+/// agent root somewhere disposable has no other way to say so. Read nowhere else.
+pub const ENV_HOME_OVERRIDE: &str = "DEV_PRUNE_HOME";
+
 /// Marketplace identifier (`publisher.name`) of the VS Code extension, as understood
 /// by `code --install-extension`.
 pub const VSCODE_EXTENSION_ID: &str = "VKrishna04.dev-prune";
@@ -895,15 +917,33 @@ pub const WINDOWS_WINDOWLESS_BIN: &str = "devpw.exe";
 /// an empty file in the config directory — so the vocabulary must not imply otherwise.
 pub const SCHEDULER_WINDOWLESS_REFUSED_MARKER: &str = "scheduler-windowless-refused";
 
-/// Marker recording that this machine's scheduler refused the re-registration that
-/// lifts the power gates off the task (see `windows::apply_power_settings`). Same
-/// contract as the windowless marker above: written on refusal so settled passes stop
-/// retrying, swept by the next explicit install.
-pub const SCHEDULER_POWER_REFUSED_MARKER: &str = "scheduler-power-refused";
+/// Marker recording that this machine's scheduler refused an update to the registered
+/// definition (see `windows::apply_registration`). It holds the changes that were refused,
+/// so the same request is not repeated on every pass while a different one (a new
+/// interval, say) is still tried. Swept by the next explicit install.
+pub const SCHEDULER_SYNC_REFUSED_MARKER: &str = "scheduler-sync-refused";
 
-/// Scratch file the power-settings re-registration writes the patched task XML to,
-/// inside the config directory. `schtasks /Create /XML` only reads from a file.
-pub const SCHEDULER_POWER_PATCH_FILE: &str = "task-power-patch.xml";
+/// Scratch file a re-registration writes the patched task XML to, inside the config
+/// directory. `schtasks /Create /XML` only reads from a file.
+pub const SCHEDULER_PATCH_FILE: &str = "task-patch.xml";
+
+/// The arguments the scheduled task runs the binary with. `--yes` because a scheduled
+/// run has no console, so a prompt would read EOF and abort it.
+pub const SCHEDULER_ARGUMENTS: &str = "run --yes --daemon";
+
+/// What the registered background task, LaunchAgent and systemd units say they are.
+///
+/// No version number: the text is part of the definition that is compared for drift, so
+/// a version in it would re-register on every upgrade. One line, with no angle brackets,
+/// ampersands or double hyphens, because it is also written into a plist XML comment and
+/// a systemd `Description=`.
+pub const SCHEDULER_DESCRIPTION: &str = "Removes dependency folders from Git repositories \
+    you have not used for a while, when a lockfile can rebuild them. Installed by \
+    dev-prune. To change how often it runs, use devp config set check_interval_days. To \
+    remove it, use devp daemon uninstall.";
+
+/// The `Author` recorded on the Windows task.
+pub const SCHEDULER_AUTHOR: &str = "dev-prune";
 
 /// Label of the macOS LaunchAgent the daemon registers (also names its plist file).
 pub const MACOS_LAUNCHD_LABEL: &str = "com.devprune.daemon";
@@ -1044,6 +1084,20 @@ pub const GIT_STALL_CEILING_SECS: u64 = 120;
 /// laptop left in a drawer, or a project parked over a holiday, never loses its history.
 pub const MISSING_ENTRY_GRACE_DAYS: i64 = 30;
 
+/// How long a deleted linked worktree stays listed once Git itself has stopped listing
+/// it. `git worktree remove` is a deliberate act, so a month of "Path missing" is only
+/// noise; a day still covers a tool that removes a worktree and puts it straight back.
+pub const REMOVED_WORKTREE_GRACE_DAYS: i64 = 1;
+
+/// Where a repository's Git directory keeps one record per linked worktree.
+pub const GIT_WORKTREES_DIR: &str = "worktrees";
+/// The file in a worktree record that names the worktree's `.git` pointer.
+pub const GIT_WORKTREE_GITDIR_FILE: &str = "gitdir";
+/// The file that marks a private Git directory as a worktree's. A submodule's has none.
+pub const GIT_WORKTREE_COMMONDIR_FILE: &str = "commondir";
+/// Present in every Git directory that can be read.
+pub const GIT_HEAD_FILE: &str = "HEAD";
+
 /// The most threads used to check whether registered paths still exist.
 ///
 /// One per volume, because a stat on an unreachable share can block for many seconds and
@@ -1132,3 +1186,153 @@ pub const BIN_NAME_SHORT: &str = "devp";
 pub const INSTALLS_SEARCH_LIMIT_NOTE: &str = "devp looks in every PATH folder and in the folders \
      the install script, cargo, Homebrew, Scoop, WinGet, npm, pnpm, yarn, bun, pip, pipx and \
      uv use. A copy placed by hand in any other folder that is not on PATH cannot be found.";
+
+/// What the scheduler did, in plain lines, in the config directory.
+pub const SCHEDULER_LOG_FILENAME: &str = "scheduler.log";
+/// The log before the current one. One generation is kept.
+pub const SCHEDULER_LOG_ROTATED_FILENAME: &str = "scheduler.log.1";
+/// Where the log rotates. A daily pass over a hundred repositories writes a few tens of
+/// kilobytes, so this holds days of passes without ever mattering on a full disk.
+pub const SCHEDULER_LOG_MAX_BYTES: u64 = 512 * 1024;
+/// The most recent scheduled pass, per repository.
+pub const LAST_SCHEDULED_PASS_FILENAME: &str = "last-scheduled-pass.json";
+/// How much of one failure is kept: the command that failed and the end of its output.
+pub const SCHEDULER_REASON_MAX_CHARS: usize = 2000;
+
+/// What replaces a credential in anything the scheduler writes down.
+pub const REDACTED: &str = "[redacted]";
+/// Authentication schemes whose next word is the credential.
+pub const SECRET_SCHEMES: &[&str] = &["bearer", "basic"];
+pub const SECRET_HEADER: &str = "authorization:";
+/// Setting names whose value is a credential, lowercase.
+pub const SECRET_KEYS: &[&str] = &[
+    "_authtoken",
+    "_auth",
+    "_password",
+    "password",
+    "passwd",
+    "token",
+    "secret",
+    "apikey",
+    "api_key",
+];
+/// How issuers start the tokens they hand out.
+pub const SECRET_PREFIXES: &[&str] = &[
+    "npm_",
+    "ghp_",
+    "gho_",
+    "ghs_",
+    "ghu_",
+    "ghr_",
+    "github_pat_",
+    "glpat-",
+    "pypi-",
+];
+/// How many characters must follow a prefix before it reads as a token: `npm_config_…`
+/// is an environment variable, not a secret.
+pub const SECRET_MIN_BODY: usize = 16;
+/// How many failed repositories `doctor` and `daemon status` name before counting.
+pub const FAILURES_LISTED: usize = 5;
+
+/// Prefix of the scratch file long output is collected in before the pager opens it.
+/// Created in the temp directory, and gone as soon as the pager closes (Windows deletes it
+/// on close, Unix unlinks it at once) so a crash leaves nothing behind.
+pub const PAGER_SCRATCH_PREFIX: &str = "devp-page-";
+
+/// Said under the machine rows of the trust report, so the two marks explain themselves.
+/// `*` replaced `!`, which read as something having gone wrong when it meant a choice.
+pub const TRUST_LEGEND: &str = "✓ working or safe   * you changed this: dev-prune may do more";
+
+/// Whose account a repository Git refuses on ownership belongs to, as a person would say
+/// it. "Usually" because only the mismatch is known, not whose the other account was.
+#[cfg(windows)]
+pub const GIT_OTHER_ACCOUNT: &str =
+    "another Windows account, usually your old one from before a reset or a new laptop";
+#[cfg(not(windows))]
+pub const GIT_OTHER_ACCOUNT: &str =
+    "another user account, usually one from before a reinstall or a new machine";
+
+/// What saying yes to the ownership question does, shown under the list it applies to.
+pub const GIT_OWNERSHIP_EFFECT: &str = "Saying yes adds only the folders listed above to git's \
+     global `safe.directory` list. It affects every tool on this machine that uses Git, not only \
+     dev-prune. Nothing inside the folders changes.";
+
+/// How to take one of those entries back.
+pub const GIT_OWNERSHIP_UNDO: &str =
+    "Undo one with:  git config --global --unset-all safe.directory <path>";
+
+/// The command that shows the refused repositories and asks about them.
+pub const FIX_OWNERSHIP_COMMAND: &str = "devp trust --fix-ownership";
+
+/// The same without the question, for a caller that has already put it to the user.
+pub const FIX_OWNERSHIP_YES_COMMAND: &str = "devp trust --fix-ownership --yes";
+
+/// Marker file in the config directory recording that the star line has had its one turn
+/// on this machine.
+pub const STAR_MARKER: &str = "star-suggested";
+
+/// The one time dev-prune asks for anything, printed in front of [`REPO_URL`].
+pub const STAR_SUGGESTION: &str =
+    "If dev-prune was useful, a star on GitHub helps other people find it:";
+
+/// A package manager's caches past this many gibibytes, with no `cache_max_gb` entry over
+/// them, are worth telling somebody about.
+pub const LARGE_UNCAPPED_CACHE_GIB: u64 = 20;
+
+/// Shown on the suggestions screen when detection had no repository to look at.
+pub const NOTHING_TO_DETECT: &str = "No repositories are registered yet, so no build tool \
+is switched on. Space turns one on; `devp config recommended --detected` adds the ones \
+your repositories use once they are registered.";
+
+/// The credit's address as [`ATTRIBUTION_LINE`] spells it, so the part of the line that
+/// is an address can be found again and linked.
+pub const ATTRIBUTION_REPO: &str = "github.com/Life-Experimentalist/dev-prune";
+
+/// The author's page, reached through a relay on the project site so this address keeps
+/// working if the portfolio itself ever moves. The relay is `site/public/portfolio/`.
+pub const PORTFOLIO_URL: &str = "https://devprune.vkrishna04.me/portfolio/";
+
+/// The crate's page on crates.io.
+pub const CRATES_URL: &str = "https://crates.io/crates/dev-prune";
+
+/// The package's page on PyPI.
+pub const PYPI_URL: &str = "https://pypi.org/project/dev-prune/";
+
+/// The package's page on npm.
+pub const NPM_URL: &str = "https://www.npmjs.com/package/dev-prune";
+
+/// The repository behind [`HOMEBREW_TAP`], which `brew tap` expects to be called
+/// `homebrew-tap`.
+pub const HOMEBREW_TAP_URL: &str = "https://github.com/Life-Experimentalist/homebrew-tap";
+
+/// Where one release's notes live. The tag is this, then the version.
+pub const RELEASE_NOTES_URL_PREFIX: &str =
+    "https://github.com/Life-Experimentalist/dev-prune/releases/tag/v";
+
+/// The label of the declaration screen's row that links the repository to star it.
+pub const STAR_ROW_LABEL: &str = "Star it on GitHub";
+
+/// How many of this version's changelog headlines the declaration screen shows.
+pub const HIGHLIGHTS_SHOWN: usize = 5;
+
+/// When set, `0` turns terminal hyperlinks off and anything else turns them on, whatever
+/// the terminal reports. For a terminal that draws links without saying so, or one that
+/// says so and prints the raw sequence.
+pub const ENV_FORCE_HYPERLINK: &str = "FORCE_HYPERLINK";
+
+/// Variables that only a terminal that draws OSC 8 hyperlinks sets: Windows Terminal,
+/// kitty, Konsole and DomTerm.
+pub const HYPERLINK_TERMINAL_MARKERS: &[&str] = &[
+    "WT_SESSION",
+    "KITTY_WINDOW_ID",
+    "KONSOLE_VERSION",
+    "DOMTERM",
+];
+
+/// `TERM_PROGRAM` values of terminals that draw OSC 8 hyperlinks.
+pub const HYPERLINK_TERM_PROGRAMS: &[&str] =
+    &["iTerm.app", "WezTerm", "vscode", "ghostty", "Hyper"];
+
+/// How long a wait may last before it is announced, in milliseconds. Shorter work stays
+/// quiet; anything past about half a second starts to look stuck.
+pub const WAITING_DELAY_MILLIS: u64 = 400;

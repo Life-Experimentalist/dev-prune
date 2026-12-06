@@ -36,7 +36,7 @@ const MARKETPLACE =
   "https://marketplace.visualstudio.com/items?itemName=VKrishna04.dev-prune";
 const OPENVSX = "https://open-vsx.org/extension/VKrishna04/dev-prune";
 const DOCS = `${REPO}/blob/main/docs`;
-const VERSION = "1.24.0";
+const VERSION = "1.25.0";
 const THEME_KEY = "devprune-theme";
 
 /* ------------------------------------------------------------------ */
@@ -2368,7 +2368,11 @@ Notes you should rely on, not work around:
                       the most reclaimable space — the totals above the table
                       still cover every one of them. Once a restore has been
                       timed on this machine, the header also estimates how long
-                      putting it all back would take. A repository holding{" "}
+                      putting it all back would take. The inspector says why a
+                      prune would skip the selected repository and gives the
+                      command that restores it, and <code>Left</code> and{" "}
+                      <code>Right</code> scroll to the columns that do not fit
+                      the terminal. A repository holding{" "}
                       <code>graphify-out/</code> or{" "}
                       <code>.understand-anything/</code> gets a Tools line too:
                       report-only, since neither has a lockfile proving it can
@@ -2522,7 +2526,11 @@ Notes you should rely on, not work around:
                       each package manager&rsquo;s install directory, with the
                       manager that put it there and the SHA-256 an antivirus
                       actually sees &mdash; the one on your disk, not the one on
-                      the release page
+                      the release page. <code>devp trust --fix-ownership</code>{" "}
+                      lists the repositories Git refuses to read and, if you
+                      agree (the default is no), adds them to{" "}
+                      <code>safe.directory</code>; it is never run by the
+                      scheduler or a script
                     </td>
                   </tr>
                   <tr>
@@ -2545,8 +2553,10 @@ Notes you should rely on, not work around:
                       <code>devp doctor [PATH]</code>
                     </td>
                     <td>
-                      Check the installation, or one repository — ending with
-                      the single reason a pass would or would not touch it
+                      Check the installation, or one repository, ending with
+                      the single reason a pass would or would not touch it.
+                      Reports the last scheduled pass and a schedule that has
+                      drifted from your settings
                     </td>
                   </tr>
                   <tr>
@@ -2557,7 +2567,9 @@ Notes you should rely on, not work around:
                       Repair what the checks found — a stale <code>devp</code>{" "}
                       twin, a <code>devpw</code> scheduler binary behind the
                       release, hooks or a scheduler pointing at a binary that is
-                      gone, dead registry entries. Mends installed-but-broken
+                      gone, a schedule that no longer matches{" "}
+                      <code>check_interval_days</code>, dead registry
+                      entries. Mends installed-but-broken
                       only; never a first-time install
                     </td>
                   </tr>
@@ -2571,7 +2583,9 @@ Notes you should rely on, not work around:
                       setting in a full-screen configurator, including which
                       adapters to switch off;{" "}
                       <code>devp config recommended</code> applies the
-                      recommended ones in one command
+                      recommended ones in one command;{" "}
+                      <code>--detected</code> limits the build adapters to
+                      tools your registered repositories use
                     </td>
                   </tr>
                   <tr>
@@ -2588,8 +2602,9 @@ Notes you should rely on, not work around:
                       <code>devp skill</code>
                     </td>
                     <td>
-                      Export <code>SKILL.md</code> and install it into your AI
-                      agent's skills directory;{" "}
+                      Export <code>SKILL.md</code> and its{" "}
+                      <code>references/</code> folder and install them into your
+                      AI agent's skills directory;{" "}
                       <code>--agent &lt;editor&gt;</code> writes per-repository
                       rules for any of sixteen editors
                     </td>
@@ -2842,9 +2857,12 @@ Notes you should rely on, not work around:
                   />
                 </div>
                 <p className="muted">
-                  Writes <code>SKILL.md</code> to the config directory and
+                  Writes <code>SKILL.md</code> and its{" "}
+                  <code>references/</code> folder to the config directory and
                   prints ready-to-paste onboarding prompts for whichever
-                  assistant you use. Add <code>--prompt workspace</code> or{" "}
+                  assistant you use. devp keeps the installed copy current
+                  after an upgrade and never replaces a newer one with an
+                  older one. Add <code>--prompt workspace</code> or{" "}
                   <code>--prompt agent</code> to print just one of them, bare,
                   and <code>--copy</code> to send it straight to the
                   clipboard instead of stdout.
@@ -3138,6 +3156,16 @@ Notes you should rely on, not work around:
                 without a config file — useful in a Dockerfile, where you can
                 set it before the binary is ever run.
               </Faq>
+              <Faq q="How do I know the scheduled pass ran?">
+                <code>devp daemon status</code> prints when the last scheduled
+                pass ran, how it ended and which repositories failed, and{" "}
+                <code>devp doctor</code> says the same. Each pass also writes{" "}
+                <code>scheduler.log</code> and{" "}
+                <code>last-scheduled-pass.json</code> in the config directory;
+                a manual <code>devp run</code> writes neither. If the schedule
+                no longer matches <code>check_interval_days</code> or the
+                installed binary, <code>devp doctor --fix</code> repairs it.
+              </Faq>
               <Faq q="Does it send anything over the network?">
                 No analytics, no diagnostics, no usage data — none collected,
                 none sent. On its own it makes one request: an unauthenticated{" "}
@@ -3321,7 +3349,10 @@ Notes you should rely on, not work around:
                 <code>default=10,npm=4</code> to give one manager a figure of its
                 own; a manager named outright is held to that and not also to the
                 default. The first run suggests it, and a ceiling you set yourself
-                is never overwritten by it. A cache is a
+                is never overwritten by it. <code>devp caches</code> also ends
+                with the exact command for any manager it can empty that
+                holds more than 20 GiB with no ceiling, keeping the ceilings
+                you already have. A cache is a
                 bet that re-downloading costs more than the disk it occupies,
                 and somewhere the bet stops paying — this is where you say
                 where. A manager past its ceiling is marked in{" "}

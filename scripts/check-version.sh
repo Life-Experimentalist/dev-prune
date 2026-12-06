@@ -44,10 +44,15 @@ expect scripts/install.sh "FALLBACK_VERSION=\"$version\""
 expect scripts/install.ps1 "\$fallbackVersion = '$version'"
 expect site/src/App.jsx "const VERSION = \"$version\";"
 expect site/public/llms.txt "Version $version."
-# The AI skill states which release it describes so an agent can compare it against
-# `devp --version` and re-copy itself when the two disagree. A stale stamp defeats the
-# whole check: the agent would confirm a match against the wrong number.
-expect .agents/skills/dev-prune/SKILL.md "**Skill version: $version.**"
+# The AI skill carries the release it describes as a `version:` line in its frontmatter.
+# devp compares it against its own version to decide whether an installed copy has
+# drifted, and an agent compares it against `devp --version`. A stale stamp defeats both:
+# the copy would look current while describing another release. The line is matched
+# whole (-x) so a sentence that merely mentions a version cannot satisfy it.
+if ! grep -qx "version: $version" .agents/skills/dev-prune/SKILL.md; then
+    echo "check-version: .agents/skills/dev-prune/SKILL.md must contain the line: version: $version" >&2
+    status=1
+fi
 # The Claude Code plugin manifest. Nothing in this repository reads it -- it is read by
 # other people's Claude Code installs, which cache the plugin under a directory named
 # after this field. A stale one means an install that already has 1.10.0 believes it is

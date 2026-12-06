@@ -217,6 +217,51 @@ fn status_json_is_parseable_and_carries_its_schema_version() {
 }
 
 #[test]
+fn status_json_carries_what_the_inspector_shows() {
+    // An agent answering "why is this one not being pruned, and how do I get it back"
+    // has only this document to go on.
+    let tmp = TempDir::new().unwrap();
+    let (config, _repo) = fixture(&tmp);
+
+    let out = devp(&config).args(["status", "--json"]).output().unwrap();
+    assert!(out.status.success(), "{}", combined(&out));
+    let repo = parse_json(&out)["repositories"][0].clone();
+
+    for key in [
+        "why_not_candidate",
+        "restore_command",
+        "identity",
+        "volume",
+        "missing_since",
+        "lockfiles",
+        "commits_per_week",
+        "largest",
+        "added_at",
+        "bytes_freed",
+        "tools",
+    ] {
+        assert!(repo.get(key).is_some(), "missing {key}: {repo}");
+    }
+    assert_eq!(repo["state"], "active");
+    assert!(repo["why_not_candidate"].as_str().unwrap().contains("days"));
+    assert!(
+        repo["restore_command"]
+            .as_str()
+            .unwrap()
+            .starts_with("devp restore ")
+    );
+    assert_eq!(repo["commits_per_week"].as_array().unwrap().len(), 26);
+    assert!(!repo["largest"].as_array().unwrap().is_empty(), "{repo}");
+    let lockfiles = repo["lockfiles"].as_array().unwrap();
+    assert!(
+        lockfiles
+            .iter()
+            .any(|l| l["adapter"] == "cargo" && l["files"][0] == "cli/Cargo.lock"),
+        "{repo}"
+    );
+}
+
+#[test]
 fn status_json_prints_nothing_but_the_document() {
     let tmp = TempDir::new().unwrap();
     let (config, _repo) = fixture(&tmp);
@@ -226,6 +271,46 @@ fn status_json_prints_nothing_but_the_document() {
     // No banner, no ANSI colour, no version notice — the first byte is the document.
     assert!(text.starts_with('{'), "stdout began with: {text:.80}");
     assert!(!text.contains('\u{1b}'), "escape codes leaked into JSON");
+}
+
+#[test]
+fn piped_output_carries_no_waiting_animation() {
+    // The waiting line is for a person at a terminal. A spinner frame in a pipe or a
+    // log file is noise somebody has to filter out again.
+    let tmp = TempDir::new().unwrap();
+    let (config, _repo) = fixture(&tmp);
+
+    for args in [&["doctor"][..], &["status"][..], &["run", "--dry-run"][..]] {
+        let out = devp(&config).args(args).output().unwrap();
+        let text = combined(&out);
+        assert!(
+            !text.chars().any(|c| ('\u{2800}'..='\u{28ff}').contains(&c)),
+            "{args:?} drew a spinner into a pipe:\n{text}"
+        );
+    }
+}
+
+#[test]
+fn status_says_when_git_refuses_the_owner_instead_of_offering_a_prune() {
+    let tmp = TempDir::new().unwrap();
+    let (config, _repo) = fixture(&tmp);
+    let empty = tmp.path().join("gitconfig");
+    write(&empty, "");
+
+    // Git's own test switch for "somebody else owns this directory", with the
+    // developer's configuration out of reach so no `safe.directory` can excuse it.
+    let out = devp(&config)
+        .args(["status", "--json"])
+        .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+        .env("GIT_CONFIG_GLOBAL", &empty)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+
+    let doc = parse_json(&out);
+    let repo = &doc["repositories"][0];
+    assert_eq!(repo["state"], "untrusted_owner", "{doc}");
+    assert_eq!(repo["reclaimable_bytes"], 0, "{doc}");
 }
 
 #[test]

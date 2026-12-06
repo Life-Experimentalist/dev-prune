@@ -22,11 +22,11 @@ use std::path::PathBuf;
 use anyhow::Result;
 
 use crate::commands::hook::{self, HookState};
-use crate::commands::skill::EMBEDDED_SKILL_MD;
 use crate::config::Registry;
 use crate::constants;
 use crate::daemon;
 use crate::output;
+use crate::skillpack::{self, BUNDLED, Mode, RootState, Synced};
 
 /// File in the config directory recording the version whose last integration pass
 /// completed. A missing or older stamp is what triggers the automatic pass, so a fresh
@@ -478,40 +478,45 @@ pub(crate) fn same_contents(a: &std::path::Path, b: &std::path::Path) -> bool {
 
 /// Path that `devp skill` and this module export `SKILL.md` to.
 pub fn skill_path() -> Result<PathBuf> {
-    Ok(Registry::config_dir()?.join("SKILL.md"))
+    Ok(Registry::config_dir()?.join(constants::SKILL_FILE_NAME))
 }
 
-/// Export the bundled `SKILL.md` so AI assistants have something to read.
+/// Translate one root's sync into the setup report's vocabulary.
 ///
-/// Rewritten whenever it differs from the embedded copy, since an upgrade that changes
-/// the skill must not leave the previous version's instructions on disk.
+/// A newer skill on disk is not a failure and not a change: this binary is the old one,
+/// and the right thing is to leave what is there.
+fn outcome_of(synced: Synced) -> Outcome {
+    match synced {
+        Synced::Updated => Outcome::Installed,
+        Synced::Current | Synced::Absent | Synced::Newer(_) => Outcome::AlreadyPresent,
+        Synced::Failed(why) => Outcome::Failed(why),
+    }
+}
+
+/// Export the bundled skill (`SKILL.md` and `references/`) into the config directory so
+/// AI assistants have something to read.
+///
+/// Brought in line whenever it differs from the embedded copy, since an upgrade that
+/// changes the skill must not leave the previous version's instructions on disk.
 pub fn ensure_skill_file() -> Outcome {
     match Registry::config_dir() {
-        Ok(dir) => ensure_skill_file_in(&dir),
+        Ok(dir) => outcome_of(skillpack::sync_root(&dir, BUNDLED, Mode::Install)),
         Err(_) => Outcome::Failed("could not determine the config directory".to_string()),
     }
 }
 
-fn ensure_skill_file_in(config_dir: &std::path::Path) -> Outcome {
-    let target = config_dir.join("SKILL.md");
-
-    if fs::read_to_string(&target).is_ok_and(|current| current == EMBEDDED_SKILL_MD) {
-        return Outcome::AlreadyPresent;
-    }
-
-    let _ = fs::create_dir_all(config_dir);
-    match fs::write(&target, EMBEDDED_SKILL_MD) {
-        Ok(()) => Outcome::Installed,
-        Err(e) => Outcome::Failed(format!(
-            "could not write {}: {e}",
-            output::clean_path(&target)
-        )),
-    }
+/// The home directory agents are looked for under. `DEV_PRUNE_HOME` replaces the real one
+/// so a test can stage a fake `~/.claude`: `dirs::home_dir` ignores `HOME` on Windows, and
+/// without this seam a test has no way to avoid the developer's own agent directory.
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os(constants::ENV_HOME_OVERRIDE)
+        .map(PathBuf::from)
+        .or_else(dirs::home_dir)
 }
 
 /// The per-skill directories of AI coding agents that are installed under `home`.
 ///
-/// Detection only — an agent's home directory is created by the agent, never by this
+/// Detection only: an agent's home directory is created by the agent, never by this
 /// pass. Today that is Claude Code, whose Agent Skills live at
 /// `~/.claude/skills/<name>/SKILL.md`. Assistants without an on-disk skill format get
 /// the onboarding prompt from `devp skill` instead.
@@ -530,7 +535,7 @@ fn agent_skill_roots_under(home: &std::path::Path) -> Vec<PathBuf> {
 
 /// The agent skill directories on this machine. Empty when no agent is installed.
 pub fn agent_skill_roots() -> Vec<PathBuf> {
-    dirs::home_dir()
+    home_dir()
         .map(|home| agent_skill_roots_under(&home))
         .unwrap_or_default()
 }
@@ -540,41 +545,65 @@ pub fn ensure_agent_skills() -> Outcome {
     ensure_agent_skills_at(&agent_skill_roots())
 }
 
-/// Every managed copy of `SKILL.md` that is not the one this binary carries.
+/// Every place a copy of the skill may live: the config directory export, then each
+/// agent's own skills directory.
+fn skill_roots() -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Registry::config_dir().into_iter().collect();
+    roots.extend(agent_skill_roots());
+    roots
+}
+
+/// Every managed copy of the skill that differs from the one this binary carries.
 ///
 /// The copies are refreshed by [`ensure_integrations`], which runs only while
 /// auto-setup is on. With it off, an upgrade leaves the previous release's instructions
 /// sitting in the agent's skills directory, and the agent goes on describing flags that
-/// no longer exist — confidently, because nothing told it otherwise.
+/// no longer exist, confidently, because nothing told it otherwise. A copy from a newer
+/// release is not stale, and a root with no skill is not either: it is one this machine
+/// never had, and nothing that refreshes may create it.
 pub fn stale_skill_copies() -> Vec<PathBuf> {
-    let mut copies: Vec<PathBuf> = skill_path().into_iter().collect();
-    copies.extend(agent_skill_roots().into_iter().map(|r| r.join("SKILL.md")));
-    stale_among(copies)
+    stale_among(skill_roots())
 }
 
-/// The ones of `copies` that exist and differ from the embedded skill.
-///
-/// A path that is not there is not stale — it is a copy this machine never had, and
-/// nothing that refreshes may create it.
-fn stale_among(copies: Vec<PathBuf>) -> Vec<PathBuf> {
-    copies
+fn stale_among(roots: Vec<PathBuf>) -> Vec<PathBuf> {
+    roots
         .into_iter()
-        .filter(|p| fs::read_to_string(p).is_ok_and(|current| current != EMBEDDED_SKILL_MD))
+        .filter(|r| matches!(skillpack::state(r, BUNDLED), RootState::Stale(_)))
         .collect()
 }
 
-/// Rewrite copies that are already on disk, and only those.
+/// Bring copies that are already on disk forward, and only those.
 ///
 /// This is the half of [`ensure_skill_copies`] that is safe to run on a machine which
-/// turned auto-setup off: replacing the contents of a file that machine already
+/// turned auto-setup off: replacing the contents of a skill that machine already
 /// consented to is maintenance, not a new integration.
 fn refresh_stale(stale: Vec<PathBuf>) {
-    for path in stale {
-        let _ = fs::write(path, EMBEDDED_SKILL_MD);
+    for root in stale {
+        let _ = skillpack::sync_root(&root, BUNDLED, Mode::Maintain);
     }
 }
 
-/// Rewrite every managed copy of `SKILL.md` from the embedded one.
+/// Keep an installed skill current on every invocation, whatever else is or is not
+/// allowed to run.
+///
+/// The automatic setup pass is skipped for the scheduler, the Git hook, `--json` and any
+/// run without a terminal, and the first two are the only way devp runs at all on a
+/// machine that uses it through an agent or the scheduler alone. Without this, such a
+/// machine would keep an old skill forever, and so would one where `auto_update` replaced
+/// the binary at the end of a scheduled pass. It never installs where there is no skill,
+/// never prints, and never fails the command it rides along with.
+///
+/// `DEV_PRUNE_NO_AUTO_SETUP` switches it off entirely, since that variable is how tests
+/// and locked-down machines promise that nothing is written outside the working
+/// directory.
+pub fn maintain_installed() {
+    if no_auto_setup_requested() {
+        return;
+    }
+    refresh_stale(stale_skill_copies());
+}
+
+/// Bring every managed copy of the skill in line with the embedded one.
 ///
 /// Both copies, not just the export: the one an assistant actually reads is the one in
 /// its own skills directory, so repairing the export alone would report success and
@@ -599,13 +628,13 @@ pub fn ensure_skill_copies() -> Outcome {
 fn ensure_agent_skills_at(roots: &[PathBuf]) -> Outcome {
     if roots.is_empty() {
         return Outcome::Skipped(
-            "no AI agent skills directory was found — `devp skill` prints import prompts instead"
+            "no AI agent skills directory was found; `devp skill` prints import prompts instead"
                 .to_string(),
         );
     }
     let mut installed = false;
     for root in roots {
-        match ensure_skill_file_in(root) {
+        match outcome_of(skillpack::sync_root(root, BUNDLED, Mode::Install)) {
             Outcome::Installed => installed = true,
             Outcome::AlreadyPresent => {}
             other => return other,
@@ -757,23 +786,16 @@ pub fn ensure_daemon(interval_days: u64) -> Outcome {
                 Err(e) => Outcome::Failed(format!("{e:#}")),
             }
         }
-        // A task registered by a version that took Windows' power defaults never runs
-        // on a laptop that lives on battery, and a missed trigger is skipped rather
-        // than caught up. Patch the settings in place — an XML round-trip, not a
-        // reinstall, so the trigger time the user already has stays put. A scheduler
-        // that refuses remembers the refusal and is not asked again.
-        Ok(daemon::DaemonStatus::Installed) if daemon::wants_power_upgrade() => {
-            match daemon::apply_power_settings() {
-                Ok(()) => Outcome::Installed,
-                Err(e) => Outcome::Failed(format!("{e:#}")),
-            }
-        }
         // A settled task still needs its windowless twin kept current: the twin
         // is a copy of the binary, so an upgrade that replaced the binary would otherwise
         // leave the daemon firing the previous release. No-op on the other platforms, and
         // when no twin is in use.
         Ok(daemon::DaemonStatus::Installed) => {
             daemon::refresh_windowless_twin();
+            // Whatever else has drifted from this release and these settings (interval,
+            // program, working directory, description, power settings) is patched in
+            // place, which keeps the time of day the user already has.
+            let synced = daemon::sync_registration(interval_days);
             // The refresh above sources from the devpw beside the running binary, which
             // is the *previous* delivery's copy after an upgrade the old console
             // performed, and the scheduled pass itself runs devpw, so nothing devpw
@@ -782,9 +804,15 @@ pub fn ensure_daemon(interval_days: u64) -> Outcome {
             // can close that loop: reconcile the twin against the release itself. It
             // stands down under `DEV_PRUNE_OFFLINE` and `version_lock`, and only ever
             // moves an existing, stale twin forward.
-            match crate::commands::update::repair_windowless_twins() {
-                Outcome::Installed => Outcome::Installed,
-                Outcome::Failed(why) => Outcome::Failed(why),
+            let twin = crate::commands::update::repair_windowless_twins();
+            match (synced, twin) {
+                (Err(e), _) => Outcome::Failed(format!("{e:#}")),
+                (_, Outcome::Failed(why)) => Outcome::Failed(why),
+                (Ok(changes), twin)
+                    if !changes.is_empty() || matches!(twin, Outcome::Installed) =>
+                {
+                    Outcome::Installed
+                }
                 _ => Outcome::AlreadyPresent,
             }
         }
@@ -803,6 +831,68 @@ pub fn ensure_daemon(interval_days: u64) -> Outcome {
     }
 }
 
+/// Push a newly chosen `check_interval_days` into the registered schedule. The setting
+/// means nothing until the scheduler has it. Called only when someone changes it, so
+/// `auto_setup` does not apply; the environment switch, which promises that nothing
+/// outside the config directory is touched, does.
+pub fn reschedule_if_interval_changed(before: u64, after: u64) {
+    let after = after.max(1);
+    if before.max(1) == after {
+        return;
+    }
+    if no_auto_setup_requested() {
+        output::print_info(&format!(
+            "{} is set, so the background schedule was left as it is.",
+            constants::ENV_NO_AUTO_SETUP
+        ));
+        return;
+    }
+    match daemon::daemon_status() {
+        Ok(daemon::DaemonStatus::Installed) => {}
+        Ok(daemon::DaemonStatus::NotInstalled) => {
+            output::print_info(
+                "No background schedule is installed. `devp daemon install` creates one.",
+            );
+            return;
+        }
+        Ok(daemon::DaemonStatus::Unknown(why)) => {
+            output::print_warning(&format!(
+                "Saved, but the background schedule could not be read: {why}"
+            ));
+            return;
+        }
+        Err(e) => {
+            output::print_warning(&format!(
+                "Saved, but the background schedule could not be read: {e:#}"
+            ));
+            return;
+        }
+    }
+    match daemon::sync_registration(after) {
+        Err(e) => output::print_warning(&format!(
+            "Saved, but the background schedule could not be updated: {e:#}\n    \
+             Run `devp daemon install` to register it again."
+        )),
+        // Read back instead of trusting the call: a scheduler can refuse an update, and
+        // saying "every N days" over a task that still says something else is the bug
+        // this function exists to end.
+        Ok(changes) => {
+            if daemon::registration_drift(after)
+                .is_some_and(|drift| drift.changes.iter().any(|c| c.starts_with("interval")))
+            {
+                output::print_warning(
+                    "Saved, but the background schedule still has the old interval. \
+                     Run `devp daemon install` to register it again.",
+                );
+            } else if !changes.is_empty() {
+                output::print_success(&format!(
+                    "The background schedule now runs every {after} day(s)."
+                ));
+            }
+        }
+    }
+}
+
 /// Whether unattended installation is permitted at all.
 ///
 /// Both switches exist because these integrations write outside dev-prune's own config
@@ -810,6 +900,26 @@ pub fn ensure_daemon(interval_days: u64) -> Outcome {
 /// never happen unasked: container images, CI, and this project's own test suite.
 pub fn auto_setup_enabled(registry: &Registry) -> bool {
     !no_auto_setup_requested() && registry.settings.auto_setup && unattended_environment().is_none()
+}
+
+/// Whether the environment says this is a CI runner.
+pub fn on_ci_runner() -> bool {
+    // Set by GitHub Actions, GitLab CI, CircleCI, Travis, Jenkins (via pipeline), Woodpecker
+    // and most others. `CI=true` is the closest thing this space has to a standard.
+    [
+        "CI",
+        "CONTINUOUS_INTEGRATION",
+        "BUILD_NUMBER",
+        "GITHUB_ACTIONS",
+    ]
+    .into_iter()
+    .filter_map(std::env::var_os)
+    .any(|value| {
+        // `CI=false` is set explicitly by some tools to mean "not CI", and honouring
+        // the word rather than the presence is what the user plainly meant.
+        let value = value.to_string_lossy();
+        !value.is_empty() && !value.eq_ignore_ascii_case("false")
+    })
 }
 
 /// The reason this looks like a machine nobody is sitting at, if it does.
@@ -825,22 +935,8 @@ pub fn auto_setup_enabled(registry: &Registry) -> bool {
 /// genuinely wants the integrations in CI can still ask in so many words with
 /// `devp setup`, which never consults this.
 pub fn unattended_environment() -> Option<&'static str> {
-    // Set by GitHub Actions, GitLab CI, CircleCI, Travis, Jenkins (via pipeline), Woodpecker
-    // and most others. `CI=true` is the closest thing this space has to a standard.
-    for var in [
-        "CI",
-        "CONTINUOUS_INTEGRATION",
-        "BUILD_NUMBER",
-        "GITHUB_ACTIONS",
-    ] {
-        if let Some(value) = std::env::var_os(var) {
-            // `CI=false` is set explicitly by some tools to mean "not CI", and honouring
-            // the word rather than the presence is what the user plainly meant.
-            let value = value.to_string_lossy();
-            if !value.is_empty() && !value.eq_ignore_ascii_case("false") {
-                return Some("this looks like a CI runner");
-            }
-        }
+    if on_ci_runner() {
+        return Some("this looks like a CI runner");
     }
 
     // Docker writes this marker into every container it builds from a Dockerfile;
@@ -1390,7 +1486,13 @@ pub fn auto_setup_if_due() {
 /// One integration pass for a machine that has already said yes, reported if it did
 /// anything.
 fn run_consented_pass(registry: &Registry) {
-    let Some(report) = ensure_integrations_if_enabled(registry) else {
+    // The scheduler and the hook shims are separate child processes, which is a few
+    // seconds of nothing on a machine that is busy or slow to answer.
+    let Some(report) =
+        output::while_waiting(true, "Setting up the scheduled pass and Git hooks", || {
+            ensure_integrations_if_enabled(registry)
+        })
+    else {
         // Suppressed. Stamp anyway, so a machine that opted out does not re-decide
         // this on every single command.
         //
@@ -1703,11 +1805,14 @@ mod tests {
     #[test]
     fn the_skill_export_lands_in_the_config_directory() {
         let dir = tempfile::TempDir::new().unwrap();
-        assert_eq!(ensure_skill_file_in(dir.path()), Outcome::Installed);
+        let sync = |mode| outcome_of(skillpack::sync_root(dir.path(), BUNDLED, mode));
+        assert_eq!(sync(Mode::Install), Outcome::Installed);
         // A second pass finds byte-identical content and leaves it alone.
-        assert_eq!(ensure_skill_file_in(dir.path()), Outcome::AlreadyPresent);
-        let written = fs::read_to_string(dir.path().join("SKILL.md")).unwrap();
-        assert_eq!(written, EMBEDDED_SKILL_MD);
+        assert_eq!(sync(Mode::Install), Outcome::AlreadyPresent);
+        for file in skillpack::FILES {
+            let written = fs::read_to_string(dir.path().join(file.rel)).unwrap();
+            assert_eq!(written, file.content);
+        }
     }
 
     #[test]
@@ -1715,9 +1820,12 @@ mod tests {
         // An upgrade must not leave the previous version's instructions on disk.
         let dir = tempfile::TempDir::new().unwrap();
         fs::write(dir.path().join("SKILL.md"), "# an older version").unwrap();
-        assert_eq!(ensure_skill_file_in(dir.path()), Outcome::Installed);
+        assert_eq!(
+            outcome_of(skillpack::sync_root(dir.path(), BUNDLED, Mode::Install)),
+            Outcome::Installed
+        );
         let written = fs::read_to_string(dir.path().join("SKILL.md")).unwrap();
-        assert_eq!(written, EMBEDDED_SKILL_MD);
+        assert_eq!(written, skillpack::FILES[0].content);
     }
 
     #[test]
@@ -1739,7 +1847,11 @@ mod tests {
             .join(constants::AGENT_SKILLS_SUBDIR)
             .join(constants::APP_NAME)
             .join("SKILL.md");
-        assert_eq!(fs::read_to_string(&installed).unwrap(), EMBEDDED_SKILL_MD);
+        assert_eq!(
+            fs::read_to_string(&installed).unwrap(),
+            skillpack::FILES[0].content
+        );
+        assert!(installed.with_file_name("references").is_dir());
 
         // A second pass finds it current and leaves it alone.
         assert_eq!(ensure_agent_skills_at(&roots), Outcome::AlreadyPresent);
@@ -1748,15 +1860,24 @@ mod tests {
     #[test]
     fn refreshing_rewrites_the_copies_that_exist_and_creates_none() {
         let dir = tempfile::TempDir::new().unwrap();
-        let present = dir.path().join("SKILL.md");
-        fs::write(&present, "# the instructions from two releases ago").unwrap();
-        let never_installed = dir.path().join("no-agent-here").join("SKILL.md");
+        let present = dir.path().join("with-copy");
+        fs::create_dir_all(&present).unwrap();
+        fs::write(
+            present.join("SKILL.md"),
+            "# the instructions from two releases ago",
+        )
+        .unwrap();
+        let never_installed = dir.path().join("no-agent-here");
 
         let stale = stale_among(vec![present.clone(), never_installed.clone()]);
         assert_eq!(stale, vec![present.clone()]);
 
         refresh_stale(stale);
-        assert_eq!(fs::read_to_string(&present).unwrap(), EMBEDDED_SKILL_MD);
+        assert_eq!(
+            fs::read_to_string(present.join("SKILL.md")).unwrap(),
+            skillpack::FILES[0].content
+        );
+        assert!(present.join("references").is_dir());
         assert!(
             !never_installed.exists(),
             "a machine that never had a copy must not acquire one from a refresh"
@@ -1956,12 +2077,18 @@ dev-prune (devp) v{v}
     fn the_exported_skill_is_the_one_the_binary_was_built_with() {
         // `SKILL.md` is embedded, so a doc edit ships only if the binary is rebuilt.
         // Guard the two properties every consumer of it depends on.
-        assert!(EMBEDDED_SKILL_MD.starts_with("---"), "needs frontmatter");
         assert!(
-            !EMBEDDED_SKILL_MD.contains("file:///"),
-            "SKILL.md is written to every user's machine — it must not contain \
-             absolute paths from the author's checkout"
+            skillpack::FILES[0].content.starts_with("---"),
+            "needs frontmatter"
         );
+        for file in skillpack::FILES {
+            assert!(
+                !file.content.contains("file:///"),
+                "{} is written to every user's machine, so it must not contain \
+                 absolute paths from the author's checkout",
+                file.rel
+            );
+        }
     }
 
     #[test]

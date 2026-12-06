@@ -76,10 +76,12 @@ pub fn run(top: Option<usize>, drift: bool, json_output: bool) -> Result<()> {
     if drift {
         return run_drift(json_output);
     }
+    let reading = output::Waiting::start(!json_output, "Reading your repository list");
     let mut registry = Registry::load()?;
 
     // Auto-heal moved repositories (e.g. moved to Archive) and purge dead ephemeral AI worktrees.
     let healed = registry.heal(chrono::Utc::now());
+    drop(reading);
     if !json_output {
         crate::commands::run::report_expired_entries(&healed.expired);
         crate::commands::run::report_repointed(&healed.repointed);
@@ -102,6 +104,8 @@ pub fn run(top: Option<usize>, drift: bool, json_output: bool) -> Result<()> {
         }
     }
 
+    // Both questions go to other programs: the OS scheduler and Git.
+    let asking = output::Waiting::start(!json_output, "Checking the scheduled pass and Git hooks");
     let daemon_st = crate::daemon::daemon_status()
         .map(|s| s.to_string())
         .unwrap_or_else(|_| "Unknown".to_string());
@@ -121,15 +125,20 @@ pub fn run(top: Option<usize>, drift: bool, json_output: bool) -> Result<()> {
         Ok(HookState::Absent) | Err(_) => "Inactive".to_string(),
     };
 
+    drop(asking);
+
     // Asked afresh rather than taken from the heal above: this is what decides what the
     // scan leaves alone, and a drive can come or go between the two.
     let inactive = registry.inactive_repos();
 
     if json_output {
         let repos = engine::get_full_status(&registry);
-        return crate::json::emit(&crate::json::status_document(
-            &registry, &repos, &inactive, &daemon_st, &hook_st, top,
-        ));
+        let mut doc =
+            crate::json::status_document(&registry, &repos, &inactive, &daemon_st, &hook_st, top);
+        if let Some(report) = crate::scheduler_log::last_pass() {
+            crate::json::attach_last_scheduled_pass(&mut doc, &report);
+        }
+        return crate::json::emit(&doc);
     }
 
     output::print_banner();
@@ -207,6 +216,10 @@ pub fn run(top: Option<usize>, drift: bool, json_output: bool) -> Result<()> {
         )
     });
     let scanned = scan_with_progress(&registry, scan_bar.as_ref());
+    // The bar stays up, still turning, until everything the dashboard needs is ready.
+    if let Some(pb) = &scan_bar {
+        pb.set_message("Preparing the view");
+    }
     // Over every repository, before `--top` trims the list, for the same reason the
     // totals above are: `--top 5` must not make the machine look cheaper to undo than
     // it is.
@@ -224,13 +237,22 @@ pub fn run(top: Option<usize>, drift: bool, json_output: bool) -> Result<()> {
     }
 
     if crate::tui::full_screen_is_usable() {
-        // Interactive TUI — pass a loader closure so the TUI can reload after
-        // the user toggles ignore config in .devprune.json or presence of ignore.devprune.json on any repo.
-        // It applies the same trim, so the indices it hands back still address `repos`.
+        // The dashboard opens on the scan above. The closure is for the reload after the
+        // user toggles ignore config on a repository, and applies the same trim.
         let registry_ref = &registry;
-        match status_view::render_status_tui(&|| {
-            engine::take_top(&engine::get_full_status(registry_ref), top)
-        }) {
+        let rescan = || {
+            let bar = output::create_progress_bar(
+                "Rescanning repositories",
+                registry_ref
+                    .repositories
+                    .len()
+                    .saturating_sub(inactive.len()) as u64,
+            );
+            let scanned = scan_with_progress(registry_ref, Some(&bar));
+            bar.finish_and_clear();
+            engine::take_top(&scanned, top)
+        };
+        match status_view::render_status_tui(&repos, &rescan) {
             Ok(Some(candidates)) if !candidates.is_empty() => {
                 // User confirmed a prune from within the status view. The TUI hands
                 // back paths, not indices — an `i` toggle reloads its list, and
@@ -286,8 +308,17 @@ pub fn run(top: Option<usize>, drift: bool, json_output: bool) -> Result<()> {
                     expected_volume: None,
                 };
 
-                for path in &candidates {
+                for (index, path) in candidates.iter().enumerate() {
                     let recorded_before = pruned_dirs.len();
+                    let working = output::Waiting::start(
+                        true,
+                        format!(
+                            "Verifying and pruning {} ({}/{})",
+                            output::folder_name(path),
+                            index + 1,
+                            candidates.len()
+                        ),
+                    );
                     // This deletes, so the drive is checked against what the registry
                     // recorded, just before the repository is touched.
                     let results = engine::prune_repo_with(
@@ -300,6 +331,7 @@ pub fn run(top: Option<usize>, drift: bool, json_output: bool) -> Result<()> {
                             ..opts.clone()
                         },
                     );
+                    drop(working);
                     for result in results {
                         match &result.status {
                             PruneStatus::Pruned => {
@@ -591,7 +623,7 @@ fn format_duration(secs: u64) -> String {
 /// the oldest unfinished repository is the one the user is actually waiting for, so
 /// that is the one named; a ticker thread refreshes the line because a slow repository
 /// produces no event of its own to hang an update on.
-fn scan_with_progress(
+pub(crate) fn scan_with_progress(
     registry: &Registry,
     bar: Option<&indicatif::ProgressBar>,
 ) -> Vec<engine::RepoStatusEntry> {

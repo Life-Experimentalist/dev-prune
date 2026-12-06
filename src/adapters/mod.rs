@@ -1171,13 +1171,14 @@ fn spawn_capture(
                 if start.elapsed() >= timeout {
                     let _ = child.kill();
                     let _ = child.wait();
-                    anyhow::bail!(
+                    return Err(CommandTimedOut(format!(
                         "Command timed out after {}s: {} {}\n\
                          To increase the timeout, run: `devp config set command_timeout_secs <seconds>`",
                         timeout.as_secs(),
                         program,
                         args.join(" ")
-                    );
+                    ))
+                    .into());
                 }
                 thread::sleep(std::time::Duration::from_millis(100));
             }
@@ -1199,6 +1200,21 @@ fn spawn_capture(
         stderr,
     })
 }
+
+/// A command killed for outliving its ceiling.
+///
+/// A type of its own so [`enforce_two_tier`] can tell "it failed" from "it never
+/// finished" without matching on the wording of a message.
+#[derive(Debug)]
+pub struct CommandTimedOut(String);
+
+impl std::fmt::Display for CommandTimedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for CommandTimedOut {}
 
 /// How a failed command's status reads in an error: `exit code 1`, or a plain statement
 /// when the process was ended by a signal and has no code to print.
@@ -1470,8 +1486,13 @@ pub fn command_timeout(secs: u64) -> std::time::Duration {
 ///   **fails** rather than writing when the two have drifted apart
 /// - lockfile absent → `write_args`, because `restore` needs a lockfile to exist at all
 ///   and there is nothing there to preserve
-/// - `allow_rewrite` → `write_args` either way: the informed opt-in, for the user who
-///   would rather have a stale lockfile refreshed than have the prune refused
+/// - `allow_rewrite` → `write_args` first: the informed opt-in, for the user who
+///   would rather have a stale lockfile refreshed than have the prune refused. If that
+///   command fails and a lockfile was already there, `verify_args` still gets its say:
+///   opting in to rewrites must never prune less than not opting in. npm 12 is the case
+///   that showed it: `install --package-lock-only` refuses some registry tarballs
+///   (`EALLOWREMOTE`) on lockfiles that `ci --dry-run` accepts and `ci` restores, so
+///   the repository could never be pruned
 ///
 /// This used to be the cargo/go rule only. Every other adapter ran its writing sync
 /// unconditionally — `npm install --package-lock-only`, `pnpm install --lockfile-only`,
@@ -1488,12 +1509,25 @@ pub fn enforce_two_tier(
     policy: EnforcePolicy,
 ) -> Result<()> {
     if policy.allow_rewrite {
-        return lock_sync_or_verify_with_timeout(
-            lockfile,
-            program,
-            write_args,
-            cwd,
-            policy.timeout,
+        // Asked before the write: a command that dies halfway must not be able to leave
+        // behind the very file the fallback then accepts as proof.
+        let had_lockfile = lockfile.exists();
+        let Err(write_error) =
+            lock_sync_or_verify_with_timeout(lockfile, program, write_args, cwd, policy.timeout)
+        else {
+            return Ok(());
+        };
+        // A command that timed out is not retried in another spelling: an unattended pass
+        // would wait out the same ceiling twice for every such repository.
+        if !had_lockfile || !binary_available(program) || write_error.is::<CommandTimedOut>() {
+            return Err(write_error);
+        }
+        return run_command_with_timeout(program, verify_args, cwd, policy.timeout).map_err(
+            |verify_error| {
+                anyhow::anyhow!(
+                    "{write_error}\nThe read-only check failed as well:\n{verify_error}"
+                )
+            },
         );
     }
     lock_verify_or_generate(
@@ -2374,5 +2408,70 @@ mod tests {
     fn a_directory_that_is_not_an_environment_records_no_interpreter() {
         let tmp = tempfile::tempdir().unwrap();
         assert_eq!(venv_runtime_tag(tmp.path()), None);
+    }
+
+    /// `git` stands in for a package manager: it is present wherever the tests run, and
+    /// a succeeding and a failing spelling of it are one argument apart.
+    const STUB: &str = "git";
+    const WORKS: &[&str] = &["--version"];
+    const FAILS: &[&str] = &["no-such-subcommand-for-devp"];
+
+    fn rewriting(timeout_secs: u64) -> EnforcePolicy {
+        EnforcePolicy {
+            allow_rewrite: true,
+            timeout: std::time::Duration::from_secs(timeout_secs),
+        }
+    }
+
+    fn with_lockfile() -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let lockfile = dir.path().join("package-lock.json");
+        std::fs::write(&lockfile, "{}").unwrap();
+        (dir, lockfile)
+    }
+
+    #[test]
+    fn a_failed_rewrite_falls_back_to_the_read_only_check() {
+        let (dir, lockfile) = with_lockfile();
+        enforce_two_tier(&lockfile, STUB, WORKS, FAILS, dir.path(), rewriting(60)).unwrap();
+    }
+
+    #[test]
+    fn a_working_rewrite_never_consults_the_read_only_check() {
+        let (dir, lockfile) = with_lockfile();
+        enforce_two_tier(&lockfile, STUB, FAILS, WORKS, dir.path(), rewriting(60)).unwrap();
+    }
+
+    #[test]
+    fn a_lockfile_that_fails_both_commands_is_still_refused() {
+        let (dir, lockfile) = with_lockfile();
+        let error = enforce_two_tier(
+            &lockfile,
+            STUB,
+            &["no-such-verify"],
+            &["no-such-write"],
+            dir.path(),
+            rewriting(60),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("no-such-write"), "{error}");
+        assert!(error.contains("no-such-verify"), "{error}");
+    }
+
+    #[test]
+    fn without_a_lockfile_there_is_nothing_to_fall_back_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let lockfile = dir.path().join("package-lock.json");
+        let result = enforce_two_tier(&lockfile, STUB, WORKS, FAILS, dir.path(), rewriting(60));
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn a_rewrite_that_timed_out_is_not_retried() {
+        let (dir, lockfile) = with_lockfile();
+        let error =
+            enforce_two_tier(&lockfile, STUB, WORKS, WORKS, dir.path(), rewriting(0)).unwrap_err();
+        assert!(error.is::<CommandTimedOut>(), "{error}");
     }
 }

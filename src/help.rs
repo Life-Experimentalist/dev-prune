@@ -567,7 +567,9 @@ timers on Linux — which runs `devp run --daemon` every `check_interval_days` d
 Globally: `enable` registers the schedule, `disable` removes it, `status` reports \
 it. With a path first, the same words act on one repository via `disable_daemon` in \
 its `.devprune.json`: the machine-wide pass keeps running, that repository sits it \
-out.";
+out.
+
+Changing `check_interval_days` updates the registered schedule.";
 
 pub const CONFIG_DAEMON_EXAMPLES: &str = "\
 EXAMPLES:
@@ -629,6 +631,10 @@ That is worth having and it is worth knowing about first, so it arrives only whe
 you type --with-cautious. Everything printed is also printed by `devp config show`, \
 which lists whatever you have not taken yet.
 
+`--detected` is the narrower version: a build tool is switched on only where a \
+registered repository uses it, and the ones left off are listed with the command that \
+turns each on. It never switches anything off.
+
 Nothing here is irreversible: `devp config set <key> false` puts any of it back, and \
 this command never marks the settings as reviewed — the walkthrough you skipped is \
 still owed to you, and will still open.";
@@ -637,6 +643,7 @@ pub const CONFIG_RECOMMENDED_EXAMPLES: &str = "\
 EXAMPLES:
   devp config recommended                  Everything recommended without a caveat
   devp config recommended --with-cautious  That, plus allow_manifest_rewrite
+  devp config recommended --detected       Only the build tools your repositories use
   devp config show                         What is still outstanding
   devp config set enable_cargo false       Put one back";
 
@@ -762,11 +769,14 @@ EXAMPLES:
   devp install --channel cargo --yes        Skip the confirmation prompt";
 
 pub const SKILL_LONG: &str = "\
-Teach your AI assistant this tool. Exports SKILL.md — the full agent-facing manual: \
-every command, the JSON contracts, the safety invariants, the troubleshooting tree — \
+Teach your AI assistant this tool. Exports the skill, a short SKILL.md for everyday use \
+plus a `references/` folder the agent opens only when it needs the full detail (every \
+command, the JSON contracts, the safety invariants, the troubleshooting tree), \
 into the config directory, installs it into any detected agent skills directory \
 (`~/.claude/skills/dev-prune/`, the same install `devp setup` performs), and prints \
-ready-to-copy onboarding prompts for whichever assistant you use. `--prompt <workspace|agent>` \
+ready-to-copy onboarding prompts for whichever assistant you use. The skill carries a \
+version and devp keeps every installed copy current on its own after an upgrade; it \
+never replaces a newer skill with an older devp's. `--prompt <workspace|agent>` \
 prints just one of those prompts on its own, bare, for scripting or piping; add \
 `--copy` to send it straight to the clipboard instead of stdout.
 
@@ -845,7 +855,8 @@ would not touch it.
 
 `--fix` is diagnosis first, then treatment — and it mends installed-but-broken only: \
 a stale or missing `devp` twin, a missing SKILL.md export, hooks or a scheduler \
-whose recorded binary moved, a drifted hook chain, and registry entries whose \
+whose recorded binary moved, a scheduler whose registered settings are out of date, \
+a drifted hook chain, and registry entries whose \
 repository is gone. Each repair is the corresponding `devp setup` pass re-run, so a \
 repair can never do more than setup itself would. It never performs a first-time \
 install, and never touches an unreadable registry — a parse failure is for you to \

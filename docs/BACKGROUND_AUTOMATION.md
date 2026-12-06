@@ -25,7 +25,7 @@ It installs five things:
 
 1. **The `devp` second binary** — a real executable of the same name in the same directory, not a shell alias, so `devp` works in every shell, in an IDE terminal and in the scheduled task rather than only in the shell whose profile was edited. Refreshed when it no longer matches the binary, so an upgrade cannot leave `devp` running the previous version.
 
-2. **`SKILL.md`** — exported to the config directory so AI assistants have an accurate description of the tool to read. Rewritten whenever it differs from the copy compiled into the binary.
+2. **The AI skill**: `SKILL.md` and its `references/` folder, exported to the config directory and to `~/.claude/skills/dev-prune/`, so AI assistants have an accurate description of the tool to read. The skill is versioned with the crate. Each setup pass and each upgrade brings the installed copy up to date, repairs a file that was edited or deleted, and removes a file an older release shipped and this one does not, but only when `skill-manifest.json` lists it and its hash still matches what dev-prune wrote. A copy from a newer release is never downgraded.
 
 3. **File-manager icons** — `*.devprune.json` registered with the OS file manager, and the icon assets plus the JSON Schema written into the config directory. Everything it writes lives under your own config and data directories and is removed by `devp uninstall`. It touches no editor settings, no PATH and no shell profile; for editors it only prints a snippet you can paste.
 
@@ -46,6 +46,10 @@ It installs five things:
    Neither is anything under the OS temporary directory. A repository there is scratch by definition — a test fixture, a `git clone` into `mktemp -d`, a build step — and it is gone minutes after its first commit, leaving a registry entry that can never be pruned and never be found again. An explicit `devp link` in one still works; the hook simply declines to do it unasked. If a registry has already collected entries like that, `devp unlink --missing` clears all of them at once.
 
 5. **The OS scheduler** — a Windows scheduled task, a macOS LaunchAgent, or a systemd user timer that runs `dev-prune run --yes --daemon` every `check_interval_days` days (default 2).
+
+   The entry carries a plain-language description of what it is and how to change or remove it, and a working directory (the folder holding the binary). On Windows it also names dev-prune as the author, so Task Scheduler does not show your own account against it.
+
+   `devp config set check_interval_days <n>` updates the real schedule as well as the setting. If the registered entry has drifted from the settings (an interval someone edited by hand, a binary that moved, a description from an older release), `devp setup` and `devp doctor --fix` patch it, and `devp doctor` and `devp daemon status` say what differs. On Windows, a scheduler that refuses the patch leaves a `scheduler-sync-refused` marker in the config directory holding what was refused, so the pass does not retry the same request every time. `devp daemon install` clears it and tries again. The patched definition is written to `task-patch.xml` in the config directory first, because `schtasks /Create /XML` only reads from a file.
 
    Repositories that set `"disable_daemon": true` — in either `.devprune.json` or the committed `project.devprune.json` — are excluded from this pass but stay pruneable by a manual `devp run`.
 
@@ -174,7 +178,9 @@ share a root commit (a clone) or a live entry already has it, nothing is merged.
 Every `devp run`, `devp status` and `devp doctor --fix` also tidies the registry itself,
 without touching anything on disk. The first pass that sees a registered path missing
 (or a directory whose `.git` is gone, or a linked worktree whose git directory
-`git worktree prune` removed) records the date in `registry.json`. The entry is dropped
+`git worktree prune` removed; a linked worktree's main Git directory is kept in the entry as
+`main_git_dir` while it is healthy, because a deleted folder takes its own `.git` pointer
+with it) records the date in `registry.json`. The entry is dropped
 once it has stayed that way for 30 days, and only if its drive or share is present and the
 path answers "not found" rather than "unreachable": an unplugged external drive or an
 unmounted share never loses an entry. If the path comes back the clock is cleared. One
@@ -234,6 +240,15 @@ not change the exit code; in `--json` the repository's result has the status
 `skipped_drive` and the same line in `message`. A repository with no recorded identity,
 and a path you name with `devp run <path>` that is not registered, are checked as before
 (no drive question is asked).
+
+### What the scheduled pass records
+
+Each scheduled pass writes two things into the config directory, so that "did it run, and what did it do?" has an answer without opening the scheduler.
+
+- **`scheduler.log`** holds one plain line per event: the pass starting and finishing, each repository pruned, skipped or failed with its reason, and any scheduler update. It rotates at 512 KiB into `scheduler.log.1`, and one earlier generation is kept.
+- **`last-scheduled-pass.json`** holds the most recent pass as data: when it started and finished, whether it ended `finished`, `failed` or `skipped` (or is still `running`), the devp version and path that ran, the settings it used, the bytes freed, and the outcome and reason for each repository.
+
+`devp daemon status` and `devp doctor` print the headline and the first few failures, and `devp status --json` carries the same record as `last_scheduled_pass`. A manual `devp run` never writes either file. `devp doctor <repository>` says why one repository was or was not pruned by the last pass.
 
 ### Where dev-prune should run
 
@@ -430,7 +445,8 @@ Even though background subsystems run automatically, developers have granular co
 
 ### Windows: Task Scheduler (`schtasks`)
 - **Task Name**: `DevPrune`
-- **Schedule**: Every 2 days
+- **Schedule**: Every `check_interval_days` days (2 by default)
+- **Registration info**: the description and the `dev-prune` author, plus the folder of the binary as the working directory
 - **No terminal window**: the task runs `devpw.exe`, a windowless build of the binary
   that ships beside `dev-prune.exe` in every Windows archive and is placed by
   `cargo install`. It is the same relationship `pythonw.exe` has to
@@ -447,7 +463,8 @@ Even though background subsystems run automatically, developers have granular co
 
 ### macOS: LaunchAgent (`plist`)
 - **Location**: `~/Library/LaunchAgents/com.devprune.daemon.plist`
-- **Schedule**: Every 172,800 seconds (2 days)
+- **Schedule**: Every `check_interval_days` days, written as seconds (172,800 for the default 2)
+- **Registration info**: the description as a comment in the plist, and the folder of the binary as `WorkingDirectory`
 - **No terminal window**: launchd runs a LaunchAgent without attaching a terminal, so a
   background pass is invisible by design — there is nothing to hide and nothing to
   configure.
@@ -459,6 +476,7 @@ Even though background subsystems run automatically, developers have granular co
 ### Linux: systemd User Timer
 - **Service**: `$XDG_CONFIG_HOME/systemd/user/dev-prune.service` (default `~/.config/systemd/user/`)
 - **Timer**: `$XDG_CONFIG_HOME/systemd/user/dev-prune.timer`
+- **Description**: the service and the timer both carry a `Description=`, and the service sets `WorkingDirectory=` to the folder of the binary
 - **Trigger**: `OnBootSec=` plus `OnUnitActiveSec=`, so a machine that was switched off still gets its pass shortly after the next boot.
 - **No terminal window**: a systemd user timer runs its service without a controlling terminal, so the background pass never opens one.
 - **Systemctl Verification**:

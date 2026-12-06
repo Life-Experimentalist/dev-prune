@@ -127,6 +127,15 @@ flowchart TD
 *Figure 2: `enforce_two_tier`, the one shape every adapter follows. Tier 2 — the "binary
 missing, lockfile present" path — is the same in all of them.*
 
+With `allow_manifest_rewrite` on, a failed writing command does not end the check when a
+lockfile was already there: the read-only form still gets its say, and the prune goes ahead
+if it passes. Opting in to rewrites must never prune less than leaving it off. npm 12 is
+what showed it: `npm install --package-lock-only` can refuse some registry tarballs
+(`EALLOWREMOTE`, from npm's `allow-remote` setting) on a lockfile that `npm ci --dry-run` accepts and `npm ci`
+restores, and without the fallback that repository could never be pruned. A command that
+timed out is not retried in another spelling, and a repository with no lockfile is not
+helped by it.
+
 Some adapters sit outside it:
 
 - **yarn** runs the shape, then downgrades a failure to `Ok` when `yarn.lock` exists. It

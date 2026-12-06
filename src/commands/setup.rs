@@ -14,6 +14,7 @@ use crate::config::Registry;
 use crate::daemon;
 use crate::output;
 use crate::setup;
+use crate::skillpack::RootState;
 
 pub fn run(status_only: bool) -> Result<()> {
     if status_only {
@@ -39,6 +40,7 @@ pub fn run(status_only: bool) -> Result<()> {
     output::print_info("Remove all of it again with `devp uninstall`.");
 
     setup::offer_vscode_extension();
+    crate::commands::trust::offer_during_setup(&registry);
 
     // Installing dev-prune tracks nothing on its own, and a first-time user who stops here
     // gets an empty `devp status` with no hint about why. The installer scripts say this
@@ -71,6 +73,18 @@ fn example_projects_dir() -> &'static str {
 fn run_status() -> Result<()> {
     output::print_header("dev-prune setup status");
     let registry = Registry::load()?;
+
+    // Both answers come from child processes (git, the OS scheduler) that can take
+    // seconds on a busy machine. Asked before the first line is printed, because a
+    // waiting line cannot share the terminal with a half-written one.
+    let (hooks, scheduler) =
+        output::while_waiting(true, "Checking the scheduled pass and Git hooks", || {
+            let hooks = hook::git_available().then(hook::state);
+            let scheduler = daemon::daemon_status()
+                .map(|s| s.to_string())
+                .unwrap_or_else(|e| format!("unknown ({e})"));
+            (hooks, scheduler)
+        });
 
     let alias = std::env::current_exe()
         .ok()
@@ -108,14 +122,15 @@ fn run_status() -> Result<()> {
         println!("  AI agent skills:       no AI agent detected");
     } else {
         for root in &agent_roots {
+            let state = match crate::skillpack::state(root, crate::skillpack::BUNDLED) {
+                RootState::Missing => "not installed".to_string(),
+                RootState::Current => "installed".to_string(),
+                RootState::Stale(_) => "out of date, `devp skill` refreshes it".to_string(),
+                RootState::Newer(v) => format!("installed, from a newer dev-prune {v}"),
+            };
             println!(
-                "  AI agent skills:       {} ({})",
-                output::clean_path(root),
-                if root.join("SKILL.md").is_file() {
-                    "installed"
-                } else {
-                    "not installed"
-                }
+                "  AI agent skills:       {} ({state})",
+                output::clean_path(root)
             );
         }
     }
@@ -130,10 +145,9 @@ fn run_status() -> Result<()> {
     );
 
     print!("  Git hooks:             ");
-    if !hook::git_available() {
-        println!("git is not on PATH");
-    } else {
-        match hook::state() {
+    match hooks {
+        None => println!("git is not on PATH"),
+        Some(state) => match state {
             Ok(HookState::Active) => println!("active"),
             Ok(HookState::Absent) => println!("not installed"),
             Ok(HookState::Chained { previous, drifted }) if drifted.is_empty() => {
@@ -148,15 +162,10 @@ fn run_status() -> Result<()> {
                 "core.hooksPath belongs to `{p}` (install in front of it with `devp hook install --chain`)"
             ),
             Err(e) => println!("unknown ({e})"),
-        }
+        },
     }
 
-    println!(
-        "  Background scheduler:  {}",
-        daemon::daemon_status()
-            .map(|s| s.to_string())
-            .unwrap_or_else(|e| format!("unknown ({e})"))
-    );
+    println!("  Background scheduler:  {scheduler}");
 
     println!();
     println!("  auto_setup  = {}", registry.settings.auto_setup);

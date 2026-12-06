@@ -55,7 +55,9 @@ pub fn run(offline: bool, install: bool, channels: bool, yes: bool) -> Result<()
         if reg.settings.update_check {
             // An explicit `devp update` always asks, regardless of when the last
             // automatic check ran — the user is standing there waiting for the answer.
-            match refresh_latest(reg) {
+            match output::while_waiting(true, "Checking for a newer release", || {
+                refresh_latest(reg)
+            }) {
                 Ok(latest) => {
                     report_comparison(&latest);
                     if compare_versions(constants::VERSION, &latest) == Some(Ordering::Less) {
@@ -161,7 +163,10 @@ pub fn check_now(registry: &mut Registry) -> bool {
         return false;
     }
 
-    match refresh_latest(registry) {
+    let asked = output::while_waiting(true, "Checking for a newer release", || {
+        refresh_latest(registry)
+    });
+    match asked {
         Ok(latest) => {
             report_comparison(&latest);
             if compare_versions(constants::VERSION, &latest) == Some(Ordering::Less) {
@@ -298,7 +303,9 @@ fn run_install() -> Result<()> {
     // Know before downloading whether there is anything to download. A failed check is
     // fatal here (unlike `devp update`): running an installer blind would "upgrade" to
     // the version already installed.
-    let latest = refresh_latest(&mut registry)?;
+    let latest = output::while_waiting(true, "Checking for a newer release", || {
+        refresh_latest(&mut registry)
+    })?;
     save_release_check(&registry);
     if compare_versions(constants::VERSION, &latest) != Some(Ordering::Less) {
         output::print_success(&format!(
@@ -331,7 +338,12 @@ fn install_latest(latest: &str) -> Result<()> {
     let managed = crate::setup::managed_exe_path().ok();
     let channel = Channel::detect_at(&exe, managed.as_deref());
 
-    match install_directly(latest, &exe, managed.as_deref(), channel) {
+    let installed = output::while_waiting(
+        true,
+        format!("Downloading and installing v{latest}"),
+        || install_directly(latest, &exe, managed.as_deref(), channel),
+    );
+    match installed {
         Ok(()) => {
             output::print_success(&format!("dev-prune v{latest} installed."));
             report_channel_bookkeeping(channel);
@@ -1026,7 +1038,16 @@ pub fn maybe_auto_update(registry: &Registry) {
     // Announced here rather than at the top of the function, so the line appears on
     // exactly the runs where the pin changed the outcome. A pass with nothing to
     // install stays as silent as it has always been.
+    // This runs at the end of the windowless scheduled pass too, where the log is the
+    // only place any of it can be read.
+    let note = |what: &str| {
+        crate::scheduler_log::event(&format!(
+            "update: v{latest} is available to v{}: {what}",
+            constants::VERSION
+        ));
+    };
     if registry.settings.version_lock {
+        note("not installed, the version is locked");
         println!();
         output::print_info(&locked_notice(Some(latest)));
         return;
@@ -1043,6 +1064,7 @@ pub fn maybe_auto_update(registry: &Registry) {
     // the old version is installed. Those channels own the upgrade, and
     // `notify_if_outdated` has already printed the line naming the right command.
     if channel.replaces_its_directory() {
+        note("left to the package manager that installed this copy");
         return;
     }
 
@@ -1052,6 +1074,7 @@ pub fn maybe_auto_update(registry: &Registry) {
     // file alone; without one, the only writable target *is* the manager's file, and an
     // unattended pass must not desync a tree it has no way to correct.
     if matches!(channel, Channel::Foreign(_)) && managed.is_none() {
+        note("left to the package manager that installed this copy");
         return;
     }
 
@@ -1060,15 +1083,27 @@ pub fn maybe_auto_update(registry: &Registry) {
         "Updating dev-prune v{} -> v{latest} …",
         constants::VERSION
     ));
-    match install_directly(latest, &exe, managed.as_deref(), channel) {
+    note(&format!("installing over {}", exe.display()));
+    let installed = output::while_waiting(
+        true,
+        format!("Downloading and installing v{latest}"),
+        || install_directly(latest, &exe, managed.as_deref(), channel),
+    );
+    match installed {
         Ok(()) => {
+            note("installed");
             output::print_success(&format!("dev-prune v{latest} installed."));
             report_channel_bookkeeping(channel);
         }
-        Err(e) => output::print_warning(&format!(
-            "Automatic update failed ({e:#}). Run `devp update --install` yourself, or \
-             `devp config set auto_update false` to stop trying."
-        )),
+        Err(e) => {
+            note(&crate::scheduler_log::tidy_reason(&format!(
+                "failed: {e:#}"
+            )));
+            output::print_warning(&format!(
+                "Automatic update failed ({e:#}). Run `devp update --install` yourself, or \
+                 `devp config set auto_update false` to stop trying."
+            ));
+        }
     }
 }
 
@@ -1088,7 +1123,9 @@ pub fn notify_if_outdated(registry: &mut Registry) -> bool {
         // The result is deliberately ignored: `refresh_latest` moves the timestamp even
         // when the request fails, and retrying on every command while the machine is
         // offline would put a five-second stall in front of everyday work.
-        let _ = refresh_latest(registry);
+        let _ = output::while_waiting(true, "Checking for a newer release", || {
+            refresh_latest(registry)
+        });
     }
 
     if let Some(latest) = registry.latest_known_version.as_deref()

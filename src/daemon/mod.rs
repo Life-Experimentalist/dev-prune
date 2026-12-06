@@ -19,8 +19,11 @@ mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
 
+use crate::scheduler_log;
 use anyhow::Result;
 use std::fmt;
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+use std::path::Path;
 
 /// Status of the background daemon task.
 pub enum DaemonStatus {
@@ -39,6 +42,16 @@ impl fmt::Display for DaemonStatus {
     }
 }
 
+/// How a registered entry differs from what this release and these settings would
+/// register.
+pub struct Drift {
+    /// One "old -> new" line per difference.
+    pub changes: Vec<String>,
+    /// The scheduler refused exactly this update before, so it is not retried until an
+    /// explicit `devp daemon install`.
+    pub refused: bool,
+}
+
 /// Install the OS-native daemon/scheduled task, firing every `interval_days` days.
 ///
 /// The scheduled command always passes `--yes`: there is no terminal attached to a
@@ -46,7 +59,22 @@ impl fmt::Display for DaemonStatus {
 /// simply abort every time. Safety still comes from the idle check and lockfile
 /// enforcement, both of which the daemon run performs normally.
 pub fn install_daemon(interval_days: u64) -> Result<()> {
-    let interval_days = interval_days.max(1);
+    let before = describe_registration();
+    let result = register(interval_days.max(1));
+    match &result {
+        Ok(()) => scheduler_log::event(&format!(
+            "scheduler: installed (before: {}; now: {})",
+            before.as_deref().unwrap_or("not registered"),
+            describe_registration()
+                .as_deref()
+                .unwrap_or("could not be read back"),
+        )),
+        Err(e) => scheduler_log::event(&format!("scheduler: install failed: {e:#}")),
+    }
+    result
+}
+
+fn register(interval_days: u64) -> Result<()> {
     #[cfg(target_os = "windows")]
     {
         windows::install(interval_days)
@@ -61,12 +89,27 @@ pub fn install_daemon(interval_days: u64) -> Result<()> {
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
+        let _ = interval_days;
         anyhow::bail!("Unsupported operating system for daemon installation");
     }
 }
 
 /// Uninstall the daemon/scheduled task.
 pub fn uninstall_daemon() -> Result<()> {
+    let before = describe_registration();
+    let result = unregister();
+    match &result {
+        Ok(()) => {
+            if let Some(before) = before {
+                scheduler_log::event(&format!("scheduler: removed (was: {before})"));
+            }
+        }
+        Err(e) => scheduler_log::event(&format!("scheduler: removal failed: {e:#}")),
+    }
+    result
+}
+
+fn unregister() -> Result<()> {
     #[cfg(target_os = "windows")]
     {
         windows::uninstall()
@@ -83,6 +126,107 @@ pub fn uninstall_daemon() -> Result<()> {
     {
         anyhow::bail!("Unsupported operating system for daemon uninstallation");
     }
+}
+
+/// Bring an existing registration up to date with this release and `interval_days`,
+/// returning what changed. Never creates one: whether there should be a scheduler at all
+/// is the caller's decision.
+pub fn sync_registration(interval_days: u64) -> Result<Vec<String>> {
+    let interval_days = interval_days.max(1);
+    #[cfg(target_os = "windows")]
+    let result = windows::apply_registration(interval_days, None);
+    #[cfg(target_os = "macos")]
+    let result = macos::apply_registration(interval_days);
+    #[cfg(target_os = "linux")]
+    let result = linux::apply_registration(interval_days);
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    let result: Result<Vec<String>> = {
+        let _ = interval_days;
+        Ok(Vec::new())
+    };
+    match &result {
+        Ok(changes) if !changes.is_empty() => {
+            scheduler_log::event(&format!("scheduler: updated: {}", changes.join("; ")));
+        }
+        Ok(_) => {}
+        Err(e) => scheduler_log::event(&format!("scheduler: update failed: {e:#}")),
+    }
+    result
+}
+
+/// How the registered entry differs from what it should be. `None` when it matches, and
+/// when there is none to read.
+pub fn registration_drift(interval_days: u64) -> Option<Drift> {
+    let interval_days = interval_days.max(1);
+    #[cfg(target_os = "windows")]
+    {
+        windows::registration_drift(interval_days)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::registration_drift(interval_days)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::registration_drift(interval_days)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        let _ = interval_days;
+        None
+    }
+}
+
+/// The registered entry in one line: how often it fires and what it runs.
+pub fn describe_registration() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        windows::describe_registration()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::describe_registration()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::describe_registration()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        None
+    }
+}
+
+/// The managed copy of the binary, when it exists: what a launchd or systemd entry
+/// should be running.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn managed_program() -> Option<std::path::PathBuf> {
+    crate::setup::managed_exe_path()
+        .ok()
+        .filter(|path| path.is_file())
+}
+
+/// The "old -> new" lines for a launchd or systemd definition that no longer matches.
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+fn definition_changes(
+    old_interval: Option<u64>,
+    new_interval: u64,
+    old_program: Option<&Path>,
+    new_program: &Path,
+) -> Vec<String> {
+    let mut changes = Vec::new();
+    if old_interval != Some(new_interval) {
+        let old = old_interval.map_or_else(|| "unknown".to_string(), |d| format!("{d} day(s)"));
+        changes.push(format!("interval {old} -> every {new_interval} day(s)"));
+    }
+    if old_program != Some(new_program) {
+        let old = old_program.map_or_else(|| "(none)".to_string(), |p| p.display().to_string());
+        changes.push(format!("program {old} -> {}", new_program.display()));
+    }
+    if changes.is_empty() {
+        changes.push("description and other fields -> the current dev-prune text".to_string());
+    }
+    changes
 }
 
 /// Check if the daemon is installed and its status.
@@ -126,34 +270,6 @@ pub fn wants_windowless_upgrade() -> bool {
     #[cfg(not(target_os = "windows"))]
     {
         false
-    }
-}
-
-/// Whether the installed scheduler entry still carries the power gates Windows puts on
-/// a bare `schtasks /Create` registration — refuse to start on battery, die on unplug,
-/// never catch up a missed trigger. Only Windows has them; launchd and systemd user
-/// timers run on battery without being asked.
-pub fn wants_power_upgrade() -> bool {
-    #[cfg(target_os = "windows")]
-    {
-        windows::wants_power_upgrade()
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        false
-    }
-}
-
-/// Lift those power gates off the installed task, keeping its trigger time, logon type
-/// and binary as they are. No-op on the other platforms.
-pub fn apply_power_settings() -> Result<()> {
-    #[cfg(target_os = "windows")]
-    {
-        windows::apply_power_settings()
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        Ok(())
     }
 }
 
@@ -223,6 +339,33 @@ mod tests {
         assert_eq!(
             DaemonStatus::Unknown("error".into()).to_string(),
             "Unknown: error"
+        );
+    }
+
+    #[test]
+    fn the_scheduler_description_fits_every_place_it_is_written() {
+        let text = crate::constants::SCHEDULER_DESCRIPTION;
+        // A plist comment, a systemd `Description=` and task XML all take it verbatim.
+        assert!(!text.contains(['<', '>', '&', '\n']), "{text}");
+        assert!(!text.contains("--"), "{text}");
+        // A lost line continuation in the constant shows up as a run of spaces.
+        assert!(!text.contains("  "), "{text}");
+    }
+
+    #[test]
+    fn a_drifted_definition_names_the_old_and_the_new_value() {
+        let program = Path::new("/new/dev-prune");
+        assert_eq!(
+            definition_changes(Some(2), 1, Some(Path::new("/old/dev-prune")), program),
+            [
+                "interval 2 day(s) -> every 1 day(s)",
+                "program /old/dev-prune -> /new/dev-prune"
+            ]
+        );
+        // The numbers match but the file does not: still worth a line.
+        assert_eq!(
+            definition_changes(Some(1), 1, Some(program), program).len(),
+            1
         );
     }
 }

@@ -21,11 +21,13 @@
 // individually so the report cannot congratulate itself in the abstract.
 
 use anyhow::Result;
+use colored::Colorize;
 
 use crate::commands::hook::{self, HookState};
 use crate::config::Registry;
 use crate::constants;
 use crate::daemon;
+use crate::engine::{PruneResult, PruneStatus};
 use crate::json;
 use crate::output;
 
@@ -44,15 +46,6 @@ pub enum Verdict {
 }
 
 impl Verdict {
-    /// The glyph in front of the row.
-    fn mark(self) -> &'static str {
-        match self {
-            Verdict::Guaranteed | Verdict::Safe => "+",
-            Verdict::Widened => "!",
-            Verdict::Neutral => " ",
-        }
-    }
-
     /// The word `--json` uses. Separate from the prose so rewording a row never breaks
     /// a script reading the document.
     fn key(self) -> &'static str {
@@ -75,6 +68,9 @@ pub struct TrustRow {
     pub state: String,
     /// How to read that state.
     pub verdict: Verdict,
+    /// A neutral row whose subject is on and working, so it is ticked like a safe one.
+    /// Only the glyph reads this: `--json` keeps the verdict words it has always had.
+    healthy: bool,
 }
 
 impl TrustRow {
@@ -89,6 +85,23 @@ impl TrustRow {
             subject,
             state: state.into(),
             verdict,
+            healthy: false,
+        }
+    }
+
+    fn ticked(mut self, healthy: bool) -> Self {
+        self.healthy = healthy;
+        self
+    }
+
+    /// The mark both screens draw: `+` is a tick, `*` a choice that lets dev-prune do
+    /// more, and a space a plain fact.
+    pub fn mark(&self) -> char {
+        match self.verdict {
+            Verdict::Guaranteed | Verdict::Safe => '+',
+            Verdict::Widened => '*',
+            Verdict::Neutral if self.healthy => '+',
+            Verdict::Neutral => ' ',
         }
     }
 
@@ -173,8 +186,14 @@ impl TrustReport {
 /// Run the `trust` command.
 pub fn run(json_output: bool) -> Result<()> {
     let registry = Registry::load()?;
-    let mut report = build(&registry);
-    report.binaries = binaries(registry.latest_known_version.as_deref());
+    let mut report = build_with(&registry, !json_output);
+    // Hashing every copy of devp on the machine and walking PATH for them took half a
+    // minute on a busy one, between the machine rows and the report appearing.
+    report.binaries = output::while_waiting(
+        !json_output,
+        "Hashing the copies of devp on this machine",
+        || binaries(registry.latest_known_version.as_deref()),
+    );
 
     if json_output {
         return json::emit(&json::trust_document(&report));
@@ -209,34 +228,44 @@ pub fn fix_ownership(assume_yes: bool) -> Result<()> {
         return Ok(());
     }
 
-    let n = affected.len();
-    output::print_header(&format!(
-        "{n} {} Git will not read",
-        output::plural(n, "repository", "repositories")
-    ));
-    for path in &affected {
+    show_refused(&affected);
+    if confirm_fix(assume_yes) {
+        allow(&affected);
+    }
+    Ok(())
+}
+
+/// "Git won't open 12 repositories because they belong to ...".
+pub(crate) fn refusal_headline(n: usize) -> String {
+    format!(
+        "Git won't open {n} {} because {} to {}",
+        output::plural(n, "repository", "repositories"),
+        output::plural(n, "it belongs", "they belong"),
+        constants::GIT_OTHER_ACCOUNT
+    )
+}
+
+/// The whole list, then what a yes would do. Every path, never a shortened list: this is
+/// what is being agreed to.
+fn show_refused(affected: &[std::path::PathBuf]) {
+    output::print_header(&refusal_headline(affected.len()));
+    for path in affected {
         println!("    {}", output::styled_path(path));
     }
     println!();
-    output::print_info(&format!(
-        "This adds {} to git's global `safe.directory` list, which tells Git to open {} despite \
-         the owner recorded on disk. It affects every tool on this machine that uses Git, not only \
-         dev-prune.",
-        output::plural(n, "this path", "these paths"),
-        output::plural(n, "it", "them")
-    ));
-    output::print_info("Undo one with:  git config --global --unset-all safe.directory <path>");
+    output::print_info(constants::GIT_OWNERSHIP_EFFECT);
+    output::print_info(constants::GIT_OWNERSHIP_UNDO);
+}
 
-    if !confirm_fix(assume_yes) {
-        return Ok(());
-    }
-
+/// Write the entries and say how it went. Returns how many could not be written.
+fn allow(affected: &[std::path::PathBuf]) -> usize {
     // Read the existing list once rather than per repository: `--add` does not
     // deduplicate, and a machine where this was run twice would accumulate a second copy
     // of every entry in the user's global config forever.
     let existing = configured_safe_directories();
     let mut added = 0usize;
-    for path in &affected {
+    let mut failed = 0usize;
+    for path in affected {
         let value = git_path_value(path);
         if existing.iter().any(|e| e == &value) {
             continue;
@@ -246,7 +275,10 @@ pub fn fix_ownership(assume_yes: bool) -> Result<()> {
             .status();
         match status {
             Ok(s) if s.success() => added += 1,
-            _ => output::print_warning(&format!("Could not add `{value}` — skipped.")),
+            _ => {
+                failed += 1;
+                output::print_warning(&format!("Could not add `{value}`, skipped."));
+            }
         }
     }
 
@@ -254,7 +286,126 @@ pub fn fix_ownership(assume_yes: bool) -> Result<()> {
         "Added {added} {}. Run `devp run --dry-run` to see what is now examinable.",
         output::plural(added, "entry", "entries")
     ));
-    Ok(())
+    failed
+}
+
+/// How the command that noticed a refusal was started.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Invocation {
+    pub json: bool,
+    pub daemon: bool,
+    pub yes: bool,
+    pub dry_run: bool,
+}
+
+/// Whether the question may be put to somebody. `--yes` is on the list on purpose: it
+/// answers the question its own command asks, and writing the global Git config is not
+/// that question.
+pub(crate) fn may_ask(invocation: Invocation, terminal: bool, unattended: bool) -> bool {
+    let Invocation {
+        json,
+        daemon,
+        yes,
+        dry_run,
+    } = invocation;
+    terminal && !unattended && !(json || daemon || yes || dry_run)
+}
+
+/// What came of offering to fix refused repositories in place.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Offer {
+    /// Nobody was asked, so nothing was written.
+    NotAsked,
+    Declined,
+    Written {
+        failed: usize,
+    },
+}
+
+/// Ask, where the refusal was noticed, whether Git may open these repositories. One answer
+/// covers the whole list, the default is no, and nothing is written without a typed yes.
+pub(crate) fn offer_ownership_fix(
+    registry: &Registry,
+    refused: &[std::path::PathBuf],
+    invocation: Invocation,
+) -> Offer {
+    use std::io::IsTerminal;
+    let affected = offerable(registry, refused);
+    let terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let unattended = crate::setup::unattended_environment().is_some();
+    if affected.is_empty() || !may_ask(invocation, terminal, unattended) {
+        return Offer::NotAsked;
+    }
+    println!();
+    show_refused(&affected);
+    if !confirm_fix(false) {
+        output::print_info(&format!(
+            "Left as they were. `{}` asks again.",
+            constants::FIX_OWNERSHIP_COMMAND
+        ));
+        return Offer::Declined;
+    }
+    Offer::Written {
+        failed: allow(&affected),
+    }
+}
+
+/// The offer `devp setup` makes: a new machine is when this happens, and setup is what
+/// people run there.
+pub(crate) fn offer_during_setup(registry: &Registry) {
+    let refused = repositories_git_refuses(registry);
+    if refused.is_empty() {
+        return;
+    }
+    if offer_ownership_fix(registry, &refused, Invocation::default()) == Offer::NotAsked {
+        println!();
+        output::print_warning(&refusal_headline(refused.len()));
+        output::print_info(&format!(
+            "To see the list and fix it:  {}",
+            constants::FIX_OWNERSHIP_COMMAND
+        ));
+    }
+}
+
+/// The repositories a pass could not date because Git refused their owner.
+pub(crate) fn refused_in(results: &[PruneResult]) -> Vec<std::path::PathBuf> {
+    let mut refused: Vec<std::path::PathBuf> = results
+        .iter()
+        .filter(|r| match &r.status {
+            PruneStatus::ActivityCheckError(e) => {
+                e.to_lowercase().contains(constants::GIT_DUBIOUS_OWNERSHIP)
+            }
+            _ => false,
+        })
+        .map(|r| r.repo_path.clone())
+        .collect();
+    refused.sort();
+    refused.dedup();
+    refused
+}
+
+/// The subset that may be written into `safe.directory`: registered here, present, on a
+/// volume that is the one it was registered on, and a single folder. Git reads `*` and a
+/// trailing `/*` as "trust everything below", which is never what was agreed to.
+fn offerable(registry: &Registry, refused: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
+    let inactive = registry.inactive_repos();
+    let mut affected: Vec<std::path::PathBuf> = refused
+        .iter()
+        .filter(|path| {
+            registry.repositories.contains_key(*path)
+                && !inactive.contains(path)
+                && path.exists()
+                && !is_wildcard(&git_path_value(path))
+        })
+        .cloned()
+        .collect();
+    affected.sort();
+    affected.dedup();
+    affected
+}
+
+fn is_wildcard(value: &str) -> bool {
+    value == "*" || value.ends_with("/*")
 }
 
 /// Every registered repository whose path exists but which Git refuses on ownership.
@@ -262,7 +413,7 @@ pub fn fix_ownership(assume_yes: bool) -> Result<()> {
 /// Asks Git directly rather than reusing a prune pass: the question is one `rev-parse`
 /// per repository, and a prune pass would also stat every dependency directory on the
 /// machine to answer it.
-fn repositories_git_refuses(registry: &Registry) -> Vec<std::path::PathBuf> {
+pub(crate) fn repositories_git_refuses(registry: &Registry) -> Vec<std::path::PathBuf> {
     // The result is written into the user's global `safe.directory`, which makes Git trust
     // the path. An inactive entry's path may belong to another volume, so it is never
     // offered.
@@ -270,7 +421,9 @@ fn repositories_git_refuses(registry: &Registry) -> Vec<std::path::PathBuf> {
     let mut affected: Vec<std::path::PathBuf> = registry
         .repositories
         .keys()
-        .filter(|path| !inactive.contains(path) && path.exists())
+        .filter(|path| {
+            !inactive.contains(path) && path.exists() && !is_wildcard(&git_path_value(path))
+        })
         .filter(|path| {
             // A stalled `git` is an answer of "not known to be refused", which only means
             // no entry is offered for it; nothing is written on a guess.
@@ -338,7 +491,7 @@ fn confirm_fix(yes: bool) -> bool {
         output::print_info("Not running in a terminal — pass `--yes` to write these.");
         return false;
     }
-    eprint!("Add them to git's safe.directory list? [y/N]: ");
+    eprint!("Let Git open them? [y/N]: ");
     if std::io::stderr().flush().is_err() {
         return false;
     }
@@ -355,45 +508,32 @@ fn confirm_fix(yes: bool) -> bool {
 /// together they were most of the second this report took to build. That second was
 /// spent before the configurator drew anything at all, which read as a slow tool rather
 /// than as two processes being waited on one after the other.
-fn machine_answers() -> (String, String) {
-    let scheduler = std::thread::spawn(scheduler_state);
-    let hooks = hook_state();
+fn machine_answers() -> (
+    anyhow::Result<daemon::DaemonStatus>,
+    Option<anyhow::Result<HookState>>,
+) {
+    let scheduler = std::thread::spawn(daemon::daemon_status);
+    let hooks = hook::git_available().then(hook::state);
     // A panic in the probe must not take the report down with it: the row's whole
     // purpose is to say what is unknown.
-    let scheduler = scheduler
-        .join()
-        .unwrap_or_else(|_| "Unknown (the check did not finish)".to_string());
+    let scheduler = scheduler.join().unwrap_or_else(|_| {
+        Ok(daemon::DaemonStatus::Unknown(
+            "the check did not finish".to_string(),
+        ))
+    });
     (scheduler, hooks)
 }
 
 /// Say what is happening while [`machine_answers`] blocks, and erase it afterwards.
 ///
-/// Asking Windows for a scheduled task costs a second on its own, and it happens before
-/// the first screen of the configurator can be drawn — so without this the wizard opens
-/// on an empty terminal for long enough to look hung. Stderr, so a piped `--json` run is
-/// unaffected, and only when stderr is a terminal, so a log file never collects it.
-fn with_progress<T>(work: impl FnOnce() -> T) -> T {
-    use std::io::{IsTerminal, Write};
-
-    let mut err = std::io::stderr();
-    let show = err.is_terminal();
-    if show {
-        let _ = write!(err, "{}", constants::READING_MACHINE);
-        let _ = err.flush();
-    }
-    let value = work();
-    if show {
-        // Carriage return and overwrite rather than an erase sequence: this runs before
-        // the alternate screen is entered, on terminals that predate it.
-        let _ = write!(
-            err,
-            "\r{:width$}\r",
-            "",
-            width = constants::READING_MACHINE.chars().count()
-        );
-        let _ = err.flush();
-    }
-    value
+/// Asking Windows for a scheduled task can take seconds on a busy machine, and it happens
+/// before the first screen of the configurator can be drawn, so without this the wizard
+/// opens on an empty terminal for long enough to look hung. It is the shared waiting line,
+/// so it counts the time and keeps moving; a static line looked frozen after the first
+/// few seconds. Stderr only, and only when stderr is a terminal. `--json` passes
+/// `show: false`, because its stdout may be piped while stderr is still a terminal.
+fn with_progress<T>(show: bool, work: impl FnOnce() -> T) -> T {
+    output::while_waiting(show, constants::READING_MACHINE, work)
 }
 
 /// Assemble the report from the code's own guarantees and this machine's actual state.
@@ -402,9 +542,14 @@ fn with_progress<T>(work: impl FnOnce() -> T) -> T {
 /// declaration a new user reads and what `devp trust` prints later must be the same
 /// text, or one of them is a marketing claim.
 pub(crate) fn build(registry: &Registry) -> TrustReport {
+    build_with(registry, true)
+}
+
+/// [`build`], with the waiting line switched off for a caller that prints JSON.
+fn build_with(registry: &Registry, show_progress: bool) -> TrustReport {
     TrustReport {
         guarantees: guarantees(),
-        machine: machine_state(registry),
+        machine: machine_state(registry, show_progress),
         binaries: Vec::new(),
     }
 }
@@ -472,17 +617,19 @@ fn guarantees() -> Vec<TrustRow> {
 }
 
 /// Everything read back from this machine rather than asserted.
-fn machine_state(registry: &Registry) -> Vec<TrustRow> {
+fn machine_state(registry: &Registry, show_progress: bool) -> Vec<TrustRow> {
     let s = &registry.settings;
-    let (scheduler, hooks) = with_progress(machine_answers);
+    let (scheduler, hooks) = with_progress(show_progress, machine_answers);
+    let (scheduler, scheduler_healthy) = describe_scheduler(scheduler, s.check_interval_days);
+    let (hooks, hooks_healthy) = describe_hooks(hooks);
     let mut rows = vec![
         TrustRow::new(
             "network",
             "Network requests",
             if s.update_check {
                 format!(
-                    "Release check against GitHub, every {} days",
-                    s.update_check_interval_days
+                    "Release check against GitHub, {}",
+                    every_days(s.update_check_interval_days)
                 )
             } else {
                 "None — the release check is off".to_string()
@@ -510,7 +657,8 @@ fn machine_state(registry: &Registry) -> Vec<TrustRow> {
             } else {
                 Verdict::Safe
             },
-        ),
+        )
+        .ticked(s.auto_update && !s.version_lock),
         TrustRow::new(
             "confirmation",
             "Confirmation before deleting",
@@ -544,8 +692,9 @@ fn machine_state(registry: &Registry) -> Vec<TrustRow> {
             "Background scheduler",
             scheduler,
             Verdict::Neutral,
-        ),
-        TrustRow::new("git_hooks", "Git hooks", hooks, Verdict::Neutral),
+        )
+        .ticked(scheduler_healthy),
+        TrustRow::new("git_hooks", "Git hooks", hooks, Verdict::Neutral).ticked(hooks_healthy),
     ];
 
     // Opt-in adapters delete compiled output, which every other adapter refuses to do.
@@ -856,7 +1005,7 @@ fn read_identity(path: &std::path::Path) -> (Option<String>, Option<String>) {
 }
 
 /// Lower-case hex SHA-256 of bytes already in hand.
-fn sha256_of_bytes(bytes: &[u8]) -> String {
+pub(crate) fn sha256_of_bytes(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     use std::fmt::Write as _;
 
@@ -898,33 +1047,62 @@ fn opt_in_adapters(registry: &Registry) -> Vec<&'static str> {
     .collect()
 }
 
-/// Whether anything prunes on its own on this machine.
-fn scheduler_state() -> String {
-    match daemon::daemon_status() {
-        Ok(daemon::DaemonStatus::Installed) => "Installed — prunes on its own".to_string(),
-        Ok(daemon::DaemonStatus::NotInstalled) => {
-            "Not installed — nothing runs unless you run it".to_string()
-        }
-        Ok(daemon::DaemonStatus::Unknown(why)) => format!("Unknown ({why})"),
-        Err(e) => format!("Unknown ({e})"),
+/// "every day" or "every 7 days".
+pub(crate) fn every_days(days: impl std::fmt::Display) -> String {
+    match days.to_string().as_str() {
+        "1" => "every day".to_string(),
+        n => format!("every {n} days"),
     }
 }
 
-/// Whether Git hooks auto-register repositories on this machine.
-fn hook_state() -> String {
-    if !hook::git_available() {
-        return "Not installed — git is not on PATH".to_string();
+/// The scheduler row's words, and whether anything prunes on its own on this machine.
+///
+/// The interval is the configured one and is worded that way: the installed schedule is
+/// not read back, so this must not claim to know what it was installed with.
+fn describe_scheduler(
+    status: anyhow::Result<daemon::DaemonStatus>,
+    interval_days: u64,
+) -> (String, bool) {
+    match status {
+        Ok(daemon::DaemonStatus::Installed) => (
+            format!(
+                "Installed, prunes on its own (configured: {})",
+                every_days(interval_days)
+            ),
+            true,
+        ),
+        Ok(daemon::DaemonStatus::NotInstalled) => (
+            "Not installed, nothing runs unless you run it".to_string(),
+            false,
+        ),
+        Ok(daemon::DaemonStatus::Unknown(why)) => (format!("Unknown ({why})"), false),
+        Err(e) => (format!("Unknown ({e})"), false),
     }
-    match hook::state() {
-        Ok(HookState::Active) => "Installed — new repositories register themselves".to_string(),
-        Ok(HookState::Absent) => {
-            "Not installed — repositories register only when you say so".to_string()
-        }
+}
+
+/// The Git hooks row's words, and whether they register repositories. `None` is a
+/// machine with no `git` to ask.
+fn describe_hooks(state: Option<anyhow::Result<HookState>>) -> (String, bool) {
+    let Some(state) = state else {
+        return ("Not installed, git is not on PATH".to_string(), false);
+    };
+    match state {
+        Ok(HookState::Active) => (
+            "Installed, new repositories register themselves".to_string(),
+            true,
+        ),
+        Ok(HookState::Absent) => (
+            "Not installed, repositories register only when you say so".to_string(),
+            false,
+        ),
         Ok(HookState::Chained { previous, .. }) => {
-            format!("Installed, chained to `{previous}`")
+            (format!("Installed, chained to `{previous}`"), true)
         }
-        Ok(HookState::Foreign(p)) => format!("Not ours — `core.hooksPath` belongs to `{p}`"),
-        Err(e) => format!("Unknown ({e})"),
+        Ok(HookState::Foreign(p)) => (
+            format!("Not ours, `core.hooksPath` belongs to `{p}`"),
+            false,
+        ),
+        Err(e) => (format!("Unknown ({e})"), false),
     }
 }
 
@@ -944,6 +1122,8 @@ fn print_report(report: &TrustReport) {
     for row in &report.machine {
         print_row(row);
     }
+    println!();
+    println!("  {}", constants::TRUST_LEGEND);
 
     println!();
     let widened = report.widened();
@@ -1039,12 +1219,12 @@ fn print_binaries(binaries: &[BinaryIdentity]) {
 }
 
 fn print_row(row: &TrustRow) {
-    println!(
-        "  {}  {:<30} {}",
-        row.verdict.mark(),
-        row.subject,
-        row.state
-    );
+    let mark = match row.mark() {
+        '+' => "✓".green().to_string(),
+        '*' => "*".magenta().bold().to_string(),
+        other => other.to_string(),
+    };
+    println!("  {mark}  {:<30} {}", row.subject, row.state);
 }
 
 #[cfg(test)]
@@ -1124,6 +1304,108 @@ mod tests {
         // Named, not counted: a report that says "3 settings" and stops is a report
         // nobody can act on.
         assert!(widened.contains(&"Opt-in adapters"));
+    }
+
+    #[test]
+    fn a_working_scheduler_and_hooks_are_ticked_without_changing_their_json_word() {
+        let (state, healthy) = describe_scheduler(Ok(daemon::DaemonStatus::Installed), 3);
+        assert!(healthy && state.contains("every 3 days"), "{state}");
+        assert!(!describe_scheduler(Ok(daemon::DaemonStatus::NotInstalled), 3).1);
+        assert!(describe_hooks(Some(Ok(HookState::Active))).1);
+        assert!(!describe_hooks(Some(Ok(HookState::Absent))).1);
+        assert!(!describe_hooks(None).1);
+
+        let row = TrustRow::new("scheduler", "Background scheduler", state, Verdict::Neutral)
+            .ticked(healthy);
+        assert_eq!((row.mark(), row.verdict_key()), ('+', "neutral"));
+    }
+
+    #[test]
+    fn a_choice_that_widens_is_marked_as_chosen_rather_than_wrong() {
+        let mut registry = Registry::default();
+        registry.settings.allow_manifest_rewrite = true;
+        registry.settings.enable_gradle = true;
+        registry.settings.auto_update = true;
+        let report = build(&registry);
+        let row = |key: &str| report.machine.iter().find(|r| r.key == key).unwrap();
+        for key in ["lockfile_rewrite", "opt_in_adapters"] {
+            assert_eq!(
+                (row(key).mark(), row(key).verdict_key()),
+                ('*', "widened"),
+                "{key}"
+            );
+        }
+        assert_eq!(row("auto_update").mark(), '+');
+    }
+
+    #[test]
+    fn the_release_check_row_names_the_configured_interval() {
+        let mut registry = Registry::default();
+        registry.settings.update_check = true;
+        let mut network = |days| {
+            registry.settings.update_check_interval_days = days;
+            build(&registry)
+                .machine
+                .into_iter()
+                .find(|r| r.key == "network")
+                .unwrap()
+                .state
+        };
+        assert!(network(3).ends_with("every 3 days"));
+        assert!(network(1).ends_with("every day"));
+    }
+
+    #[test]
+    fn only_a_person_at_a_terminal_is_asked_about_ownership() {
+        let by_hand = Invocation::default();
+        assert!(may_ask(by_hand, true, false));
+        assert!(!may_ask(by_hand, false, false), "piped");
+        assert!(!may_ask(by_hand, true, true), "CI or a container");
+        for automated in [
+            Invocation {
+                json: true,
+                ..by_hand
+            },
+            Invocation {
+                daemon: true,
+                ..by_hand
+            },
+            Invocation {
+                yes: true,
+                ..by_hand
+            },
+            Invocation {
+                dry_run: true,
+                ..by_hand
+            },
+        ] {
+            assert!(!may_ask(automated, true, false), "{automated:?}");
+        }
+    }
+
+    #[test]
+    fn only_registered_folders_that_exist_are_ever_offered() {
+        let tmp = tempfile::tempdir().unwrap();
+        let registered = tmp.path().join("registered");
+        let gone = tmp.path().join("gone");
+        let stranger = tmp.path().join("stranger");
+        std::fs::create_dir_all(&registered).unwrap();
+        std::fs::create_dir_all(&stranger).unwrap();
+        let mut registry = Registry::default();
+        registry.add_repo(registered.clone());
+        registry.add_repo(gone.clone());
+        let key = registry
+            .repositories
+            .keys()
+            .find(|k| k.ends_with("registered"))
+            .unwrap()
+            .clone();
+        assert_eq!(
+            offerable(&registry, &[key.clone(), gone, stranger, "*".into()]),
+            vec![key]
+        );
+        assert!(is_wildcard("*") && is_wildcard("/home/me/*"));
+        assert!(!is_wildcard("/home/me/code"));
     }
 
     #[test]

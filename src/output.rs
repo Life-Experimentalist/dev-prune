@@ -6,8 +6,10 @@
 // Provides colored, formatted output for CLI commands and terminal spinners.
 
 use colored::Colorize;
-use indicatif::{ProgressBar, ProgressStyle};
+use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
+use std::io::IsTerminal;
 use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Duration;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -152,6 +154,12 @@ pub fn condense_tool_output(raw: &str, max_lines: usize) -> String {
     out
 }
 
+/// The last folder of `path`, which is what a progress line has room to call it.
+pub fn folder_name(path: &Path) -> String {
+    path.file_name()
+        .map_or_else(|| clean_path(path), |n| n.to_string_lossy().into_owned())
+}
+
 /// Create an animated terminal loading spinner for long-running operations.
 pub fn create_spinner(msg: &'static str) -> ProgressBar {
     let pb = ProgressBar::new_spinner();
@@ -192,6 +200,147 @@ pub fn create_progress_bar(msg: &'static str, total: u64) -> ProgressBar {
     // that is exactly the impression this is here to avoid.
     pb.enable_steady_tick(Duration::from_millis(80));
     pb
+}
+
+/// The waiting line on screen, if there is one, so a message printed while it is up lands
+/// above it instead of through it.
+static WAITING_ON_SCREEN: Mutex<Option<ProgressBar>> = Mutex::new(None);
+
+/// A line saying the program is still working, for a wait that has nothing else to show.
+///
+/// Nothing is drawn for the first [`crate::constants::WAITING_DELAY_MILLIS`], so quick
+/// work stays quiet. After that a spinner, what is being done and the time so far are
+/// redrawn from a thread of their own: one slow system call or child process cannot
+/// freeze them. Dropping the value clears the line, which covers early returns and panics.
+///
+/// Drop it before printing results, entering a full-screen view or asking a question, and
+/// do not hold two at once.
+pub struct Waiting {
+    doing: Arc<Mutex<String>>,
+    stop: Option<mpsc::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Waiting {
+    /// `wanted` is the caller's side of the decision: false for `--json` and for the
+    /// scheduled pass. A pipe and a CI runner are ruled out here.
+    pub fn start(wanted: bool, doing: impl Into<String>) -> Self {
+        let allowed = animation_allowed(
+            wanted,
+            std::io::stderr().is_terminal(),
+            crate::setup::on_ci_runner(),
+        );
+        Self::start_on(
+            allowed.then(ProgressDrawTarget::stderr),
+            Duration::from_millis(crate::constants::WAITING_DELAY_MILLIS),
+            doing.into(),
+        )
+    }
+
+    /// The drawing half, with the terminal and the delay handed in so tests can watch it.
+    fn start_on(target: Option<ProgressDrawTarget>, delay: Duration, doing: String) -> Self {
+        let doing = Arc::new(Mutex::new(doing));
+        let Some(target) = target else {
+            return Self {
+                doing,
+                stop: None,
+                thread: None,
+            };
+        };
+        let (stop, stopped) = mpsc::channel();
+        let shown = Arc::clone(&doing);
+        // A refused thread costs the line and nothing else.
+        let thread = std::thread::Builder::new()
+            .name("devp-waiting".to_string())
+            .spawn(move || draw_waiting(&shown, &stopped, delay, target))
+            .ok();
+        Self {
+            doing,
+            stop: Some(stop),
+            thread,
+        }
+    }
+
+    /// Change what the line says, for a wait that moves from one thing to the next.
+    pub fn say(&self, doing: impl Into<String>) {
+        *self.doing.lock().unwrap_or_else(PoisonError::into_inner) = doing.into();
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        // Closing the channel wakes the thread at once, so this never waits out a tick.
+        drop(self.stop.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Run `work` under a [`Waiting`] line.
+pub fn while_waiting<R>(wanted: bool, doing: impl Into<String>, work: impl FnOnce() -> R) -> R {
+    let _line = Waiting::start(wanted, doing);
+    work()
+}
+
+/// Whether a moving line may be drawn. CI is excluded even with a terminal attached,
+/// because a job log keeps every redraw.
+fn animation_allowed(wanted: bool, stderr_is_terminal: bool, on_ci: bool) -> bool {
+    wanted && stderr_is_terminal && !on_ci
+}
+
+fn draw_waiting(
+    doing: &Mutex<String>,
+    stopped: &mpsc::Receiver<()>,
+    delay: Duration,
+    target: ProgressDrawTarget,
+) {
+    let still_waiting = |pause| stopped.recv_timeout(pause) == Err(mpsc::RecvTimeoutError::Timeout);
+    let started = std::time::Instant::now();
+    if !still_waiting(delay) {
+        return;
+    }
+    let bar = ProgressBar::with_draw_target(None, target);
+    bar.set_style(
+        ProgressStyle::default_spinner()
+            .tick_chars("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏")
+            .template("{spinner:.cyan} {msg}")
+            .expect("Invalid progress bar template"),
+    );
+    *WAITING_ON_SCREEN
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(bar.clone());
+    loop {
+        let text = format!(
+            "{}  {}",
+            doing.lock().unwrap_or_else(PoisonError::into_inner),
+            format_elapsed(started.elapsed())
+        );
+        bar.set_message(text);
+        bar.tick();
+        if !still_waiting(Duration::from_millis(
+            crate::constants::PROGRESS_POLL_MILLIS,
+        )) {
+            break;
+        }
+    }
+    WAITING_ON_SCREEN
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    bar.finish_and_clear();
+}
+
+/// Print without writing through a waiting line that is on screen.
+pub(crate) fn clear_of_waiting_line(print: impl FnOnce()) {
+    let bar = WAITING_ON_SCREEN
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    match bar {
+        Some(bar) => bar.suspend(print),
+        None => print(),
+    }
 }
 
 const ITEM_WAITING: u8 = 0;
@@ -455,7 +604,7 @@ fn highlight_code_spans(msg: &str) -> String {
 
 /// Print a success message (green checkmark)
 pub fn print_success(msg: &str) {
-    println!("{} {}", "✓".green().bold(), highlight_code_spans(msg));
+    clear_of_waiting_line(|| println!("{} {}", "✓".green().bold(), highlight_code_spans(msg)));
 }
 
 /// Print a warning message (yellow exclamation)
@@ -464,12 +613,12 @@ pub fn print_success(msg: &str) {
 /// `--json` document (adapter drift notices, the criterion note), and a warning printed
 /// into that stream is either invisible or a parse error.
 pub fn print_warning(msg: &str) {
-    eprintln!("{} {}", "⚠".yellow().bold(), highlight_code_spans(msg));
+    clear_of_waiting_line(|| eprintln!("{} {}", "⚠".yellow().bold(), highlight_code_spans(msg)));
 }
 
 /// Print an error message (red X)
 pub fn print_error(msg: &str) {
-    eprintln!("{} {}", "✗".red().bold(), highlight_code_spans(msg));
+    clear_of_waiting_line(|| eprintln!("{} {}", "✗".red().bold(), highlight_code_spans(msg)));
 }
 
 /// Print an info message (dimmed arrow)
@@ -479,7 +628,7 @@ pub fn print_error(msg: &str) {
 /// that actually need to be noticed — blue is also the worst colour to bet on, being
 /// close to unreadable against the default background of several popular terminals.
 pub fn print_info(msg: &str) {
-    println!("{} {}", "→".dimmed(), highlight_code_spans(msg));
+    clear_of_waiting_line(|| println!("{} {}", "→".dimmed(), highlight_code_spans(msg)));
 }
 
 /// Print a line in the terminal's dimmed style, with no marker glyph.
@@ -661,6 +810,13 @@ fn split_art_line(line: &str) -> (&str, &str) {
     line.split_at(ART_SPLIT.min(line.len()))
 }
 
+/// Whether a person is reading stdout. True while the pager is holding it too, since the
+/// text it collects is shown on the terminal afterwards.
+pub fn stdout_is_terminal() -> bool {
+    use std::io::IsTerminal;
+    crate::pager::active() || std::io::stdout().is_terminal()
+}
+
 /// Print the one-line credit, if anything is going to read it.
 ///
 /// Gated on stdout being a terminal, which is the whole of the logic — a person watching
@@ -670,9 +826,11 @@ fn split_art_line(line: &str) -> (&str, &str) {
 /// [`constants::ATTRIBUTION_LINE`] or delete this function, and nothing anywhere will
 /// notice or complain.
 pub fn print_attribution() {
-    use std::io::IsTerminal;
-    if std::io::stdout().is_terminal() {
-        println!("{}", crate::constants::ATTRIBUTION_LINE.dimmed());
+    if stdout_is_terminal() {
+        println!(
+            "{}",
+            crate::links::credit(crate::links::stdout_draws_links()).dimmed()
+        );
     }
 }
 
@@ -993,5 +1151,91 @@ mod tests {
             refresh: None,
         };
         assert_eq!(progress.run(false, || 7), 7);
+    }
+
+    /// A terminal that hands every write to the test.
+    #[derive(Debug)]
+    struct Screen(mpsc::Sender<String>);
+
+    impl indicatif::TermLike for Screen {
+        fn width(&self) -> u16 {
+            80
+        }
+        fn move_cursor_up(&self, _: usize) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn move_cursor_down(&self, _: usize) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn move_cursor_right(&self, _: usize) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn move_cursor_left(&self, _: usize) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn write_line(&self, s: &str) -> std::io::Result<()> {
+            self.write_str(s)
+        }
+        fn write_str(&self, s: &str) -> std::io::Result<()> {
+            let _ = self.0.send(s.to_string());
+            Ok(())
+        }
+        fn clear_line(&self) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn flush(&self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_waiting_line_keeps_moving_while_the_work_is_blocked() {
+        let (tx, written) = mpsc::channel();
+        let target = ProgressDrawTarget::term_like(Box::new(Screen(tx)));
+        let line = Waiting::start_on(Some(target), Duration::ZERO, "Sizing a large one".into());
+        // This thread stands for the blocked work: it does nothing but wait for frames,
+        // so any movement comes from the line's own thread. The timeout is only there to
+        // fail instead of hanging.
+        let next = || {
+            written
+                .recv_timeout(Duration::from_secs(30))
+                .expect("the line stopped moving")
+        };
+        let mut frames = std::collections::HashSet::new();
+        while frames.len() < 3 {
+            let text = next();
+            if let Some(glyph) = text.chars().find(|c| ('⠁'..='⣿').contains(c)) {
+                assert!(text.contains("Sizing a large one  "), "{text:?}");
+                frames.insert(glyph);
+            }
+        }
+        line.say("Checking the next one");
+        while !next().contains("Checking the next one  ") {}
+    }
+
+    #[test]
+    fn no_waiting_line_for_json_a_pipe_or_ci() {
+        assert!(animation_allowed(true, true, false));
+        assert!(
+            !animation_allowed(false, true, false),
+            "--json or scheduled"
+        );
+        assert!(!animation_allowed(true, false, false), "not a terminal");
+        assert!(!animation_allowed(true, true, true), "CI");
+        let line = Waiting::start_on(None, Duration::ZERO, "quiet".into());
+        assert!(line.thread.is_none(), "nothing may be left to draw it");
+    }
+
+    #[test]
+    fn work_shorter_than_the_delay_draws_nothing() {
+        let (tx, written) = mpsc::channel();
+        let target = ProgressDrawTarget::term_like(Box::new(Screen(tx)));
+        drop(Waiting::start_on(
+            Some(target),
+            Duration::from_secs(600),
+            "quick".into(),
+        ));
+        // The drop joined the thread, so the sender is gone and nothing can arrive late.
+        assert!(written.try_iter().next().is_none());
     }
 }

@@ -5,25 +5,93 @@ All notable changes to `dev-prune` (`devp`) will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.25.0] - 2026-12-06
 
 ### Added
 
-- **The mouse works in `devp status` and in the `devp run` picker.** Click a row to
-  select it, double click to toggle its mark (the same as `Space`, so in the dashboard
-  that is in Prune-Select mode only; in Browse mode a double click just selects), and
-  use the wheel to move three rows at a time. In the dashboard the wheel also scrolls the
-  inspector when the pointer is over it, and a different repository starts it back at
-  the top. Clicks on the column header, the borders or empty space do nothing, and the
-  mouse is ignored while `i` is waiting for your `y`.
+- **Every slow step now shows that it is working.** Scans, the trust report, `doctor`,
+  `setup --status`, `daemon status` and the pause after a progress bar end print one line
+  with plain words, an elapsed time and a count where one is known, so a long wait on a
+  big repository no longer looks like a hang. It appears only on a terminal, never in
+  `--json`, piped output, the scheduler or CI.
+- **Long output opens at the top.** Help, `config`, `history`, `doctor`, `caches`,
+  `trust` and the dry-run report open in a small viewer at their first line, with a
+  scrollbar and a "More below" or "End" marker, instead of jumping to the last page. Arrow
+  keys, `j`/`k`, space, `b`, `g` and `G` move, `q` quits. `DEV_PRUNE_NO_TUI=1` turns it off.
+- **`devp status` scrolls sideways.** Columns are sized to their content, the name no
+  longer takes half the screen, and left and right reveal whatever was hidden. Both lists
+  have scrollbars so you can tell when you have reached the end.
+- **`devp status --json` carries everything the screen shows**, so an AI tool can describe
+  it: `why_not_candidate`, `restore_command`, `identity`, `volume`, `missing_since`,
+  `lockfiles`, `commits_per_week` and `largest`. A repository Git refuses on ownership
+  shows as `untrusted_owner`.
+- **Git "dubious ownership" is offered a fix where you will see it.** After a Windows
+  reset or a new laptop, Git refuses repositories it thinks another account owns.
+  `devp doctor --fix`, `devp setup` and an interactive `devp run` now list them and ask
+  once (default No) before adding only those folders to Git's `safe.directory`. The
+  scheduler and `--json` runs never ask; `run --json` reports them under `git_ownership`.
+  `devp trust --fix-ownership` still does it directly.
+- **The first-run screen has real links.** Every install channel is listed with its full
+  address, the author's page, a Star row and this version's headlines. Addresses are
+  clickable in Windows Terminal, iTerm2, WezTerm, VS Code, kitty and similar terminals
+  and plain text everywhere else. The footer credit is linked too. `FORCE_HYPERLINK=0`
+  or `1` overrides detection.
+- **`devp config recommended --detected`** switches on only the build tools your
+  repositories actually use. Nothing is switched on when no repository is registered yet.
+- **Cache caps are suggested before they hurt.** `devp caches` and `devp doctor` suggest a
+  `cache_max_gb` entry for any manager whose cache is over 20 GiB and uncapped. Cap values
+  accept `5`, `5G` or `5GB`, a value of 500 or more is questioned, and accepting a
+  recommendation keeps the per-manager caps you already set (`go=5` stays `go=5`).
+- **The trust screen reads at a glance.** Healthy rows get a tick and things you opted
+  into get a `*` instead of a `!`, with a one-line legend. The release-check interval
+  shown is the one you set.
+- **A one-time suggestion to star the repository** after a run or a cache clear that
+  freed space. `recommendations = false` silences it.
+- **The scheduler leaves a record.** `scheduler.log` (rotated at 512 KiB) in the config
+  directory says what each scheduled pass did, and `last-scheduled-pass.json` keeps the
+  last result per repository, including why a candidate was skipped. `devp status --json`
+  has it as `last_scheduled_pass`, and `doctor` and `daemon status` name recent failures.
+- **The skill is versioned and updates itself.** `SKILL.md` is now a short everyday guide
+  with a `references/` wiki beside it, and a manifest records what dev-prune wrote. The
+  next run after an upgrade replaces an old single-file install with the new layout, repairs
+  a drifted copy, removes only files it once wrote, never downgrades a newer skill, and
+  never touches files you added. Machines with `auto_setup` off keep an existing skill
+  current but never gain a new one. The description now triggers on everyday situations
+  such as a full disk, a missing dependency after a prune or Git refusing a folder.
+- **The mouse works in `devp status`, the `devp run` picker and the long-output
+  viewer.** In the dashboard, click a row to select it, double click to toggle its mark
+  (the same as `Space`, so in Prune-Select mode only; in Browse mode a double click just
+  selects), and use the wheel to move three rows at a time. A click inside the details
+  pane gives it the arrow keys, the same as `Tab`, and a click on the list takes them
+  back. Over the details the wheel scrolls them, and over the list a sideways wheel, or
+  Shift with the wheel, scrolls the columns. In the picker a click moves the cursor and a
+  double click toggles the mark. The viewer scrolls three lines per wheel notch. Clicks on
+  the column header, the borders or empty space do nothing, and the dashboard ignores the
+  mouse while `i` is waiting for your `y`.
 - **`DEV_PRUNE_NO_MOUSE=1` turns the mouse off.** While a view captures the mouse, the
   terminal cannot select text by itself: to copy a path out of the dashboard, hold your
   terminal's bypass key (usually Shift) while dragging, or set this variable to keep the
   keyboard-only views. The terminal is handed back on every way out, including an error
   or a panic.
 
+### Changed
+
+- **Changing `check_interval_days` now changes the real schedule.** It used to edit the
+  setting only, so a task installed at every 2 days stayed there. The task is updated, keeps
+  its start time, and `setup`, `doctor --fix` and `daemon status` notice and repair drift.
+- **The scheduler registration is complete.** The scheduler entry carries a
+  description, the author and a working directory, and `daemon install` keeps the previous
+  start time.
+- A removed Git worktree leaves the list a day after Git stops listing it, instead of
+  waiting 30 days, and a drive that is not connected never counts as removed.
+
 ### Fixed
 
+- **The scheduled pass no longer silently skips repositories when npm's lockfile rewrite
+  is refused.** With `allow_manifest_rewrite` on, npm 12 can reject
+  `npm install --package-lock-only` (`EALLOWREMOTE`), which left those repositories
+  unpruned with nothing recorded. It now falls back to the read-only lockfile check and
+  logs the reason.
 - A registered folder that lost its `.git` no longer turns the scheduled pass red every
   night. Git's "not a git repository" during the activity check used to count as a
   failure, so the task kept reporting exit 1 until someone ran `devp unlink`. It is now
@@ -31,6 +99,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `devp doctor` and `devp caches` no longer say "the scheduled pass empties it" about an
   over-limit cache when the scheduler's `devpw.exe` is older than this release. They now
   name the version it runs and point at `devp update --install`.
+
+### For contributors
+
+- New `src/pager.rs` captures stdout to a scratch file for the length of a report and opens it
+  in a full-screen view when it does not fit. `wants_paging` decides per command, and
+  `DEV_PRUNE_NO_TUI` turns it off. A command that asks a question or draws its own view pauses
+  the capture through `pager::paused`.
+- New `src/skillpack.rs` holds the skill as a versioned file set with a manifest of SHA-256
+  hashes. `setup::maintain_installed` calls it for every root. The skill files are embedded
+  from `.agents/skills/dev-prune/`, and `Cargo.toml` `include` now ships the whole directory.
+- New `src/scheduler_log.rs` writes `scheduler.log` and `last-scheduled-pass.json`. New
+  `src/links.rs` writes terminal hyperlinks (OSC 8) only to terminals known to draw them.
+  New `src/changelog.rs` reads one version's headlines for `build.rs`, and stops at
+  `### For contributors`, so this subsection never reaches the first-run screen.
+- `DEV_PRUNE_HOME` overrides the home directory used to find agent skill directories,
+  because `dirs::home_dir` ignores `HOME` and `USERPROFILE` on Windows. Tests use it, and
+  nothing else reads it.
+- `tests/uninstall_test.rs` needs the cargo target directory to be named `target`: the sweep's
+  development-build guard recognises the test binary by that path component, so a renamed
+  `CARGO_TARGET_DIR` makes `the_sweep_never_touches_a_development_build` delete the build
+  under test.
 
 ## [1.24.0] - 2026-11-15
 

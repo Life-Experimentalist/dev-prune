@@ -405,7 +405,11 @@ pub fn run(keep: Option<&str>, yes: bool, dry_run: bool) -> Result<()> {
                 .to_string(),
         )));
     }
-    let found = installs::discover_machine();
+    let found = output::while_waiting(
+        true,
+        "Looking for copies of devp",
+        installs::discover_machine,
+    );
     let mut host = MachineHost { yes };
     clean(&found, keep, dry_run, &mut host)
 }

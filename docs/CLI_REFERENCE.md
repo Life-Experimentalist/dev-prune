@@ -101,6 +101,42 @@ when the argument is quoted.
 
 ---
 
+## 📜 Long output and terminal links
+
+When a report is longer than the terminal is tall, devp opens it in a small full-screen
+view that starts at the first line, instead of leaving you at the last screenful. The
+view draws a scrollbar, shows `More below` while there is more and `End` at the bottom,
+and moves only when you ask it to. A report that fits is printed exactly as before.
+
+| Key | Action |
+| :--- | :--- |
+| `j` / `↓` / `Enter` | Down one line |
+| `k` / `↑` | Up one line |
+| `Space` / `PgDn` / `f` | Down one page |
+| `b` / `PgUp` | Up one page |
+| `g` / `Home` | Jump to the top |
+| `G` / `End` | Jump to the bottom |
+| `q` / `Esc` / `Ctrl-C` | Close the view |
+| Mouse wheel | Scroll three lines per notch, wherever the pointer is. Clicks do nothing |
+
+The wheel is off when `DEV_PRUNE_NO_MOUSE` is set (see `devp status`), and the terminal is
+handed back on every way out of the view.
+
+It applies to reports only: `--help`, `history`, `scores`, `stats`, `man`, `doctor`,
+`trust`, `caches`, `installs`, `setup --status`, `run --dry-run`, `config show` and
+`config recommended`. A command that asks a question, draws its own view (`status`, the
+configurator), writes a file or deletes something is never paged. `--json`, `--quiet`,
+`--daemon` and `--yes` are never paged, and neither is output that is piped or
+redirected. Set `DEV_PRUNE_NO_TUI` to any value to turn the view off and get plain
+output.
+
+An address in the output (the repository URL in the credit line and on the `config`
+declaration screen) is a clickable link on terminals known to draw them. Others get the
+same visible text. `FORCE_HYPERLINK=1` forces links on and `FORCE_HYPERLINK=0` forces
+them off; output that is not a terminal never carries them.
+
+---
+
 ## 💻 Subcommands
 
 This reference is also built into the binary: `devp <command> --help` prints the
@@ -362,6 +398,12 @@ reads unambiguously:
   • MyMonorepo → tools/cli/target (1.41 GiB) [cargo]
 ```
 
+**One request, once.** After a `devp run` or `devp caches clear` that freed space, on a
+terminal and not in a script, dev-prune prints one line asking for a star on GitHub. It
+says so once per machine (the marker is `star-suggested` in the config directory), never
+in a scheduled pass, a pipe, `--json`, `--yes` or `--dry-run`, and never when
+`recommendations` is `false`. It opens nothing and contacts no one.
+
 ---
 
 ### 6. `devp status [--top N] [--drift] [--json]`
@@ -369,11 +411,12 @@ reads unambiguously:
 - **Inactive repositories**: a repository whose drive is not connected is **inactive**. It is not scanned and is listed after the dashboard, one group per drive (`Inactive (drive E: not connected): 3 repositories`). It is never pruned, never dropped from the registry, and never starts the 30-day missing clock; when the drive returns it is ordinary again with its history untouched. The registry records each repository's volume identity the first time it sees it (serial number and file system on Windows, filesystem UUID on Linux, volume UUID on macOS), so a drive that comes back under a different letter or mount point is recognised and its entries are re-pointed with history, idle overrides and the enabled flag intact (`auto_follow_drives`, on by default, turns that off); a path that now belongs to a different volume is inactive too, never healthy. A filesystem with no UUID, and a network share, have no identity: they go inactive when unmounted and are not followed if they return elsewhere. A repository with no recorded volume is inactive only while its drive is absent. Just before each repository is pruned (and before a restore writes into it) the drive is asked again; if it is not the recorded one the repository is skipped with `drive for <repository> changed or is no longer connected, skipped`, which is not an error and does not change the exit code. A path under `\\wsl$` or `\\wsl.localhost` is never registered, scanned or pruned by a Windows devp ([where to run it](BACKGROUND_AUTOMATION.md#where-dev-prune-should-run)).
 - **Environment**:
   - `DEV_PRUNE_SCAN_THREADS` — overrides the status scan's thread count (clamped to 32; `1` forces a sequential scan). The automatic figure suits local disks; raise it on a network filesystem, where the scan waits on latency rather than on the CPU, and set it to `1` on a spinning disk, where fewer threads means less head thrashing and a genuinely faster scan. `devp caches` reads it too, but by default it uses only four to six threads for its walks, because those are metadata calls that more threads do not overlap.
-  - `DEV_PRUNE_NO_MOUSE`: set to any value to turn mouse support off in the dashboard and in the `devp run` picker. Mouse support needs the terminal to hand every click to `devp`, and while it does the terminal cannot select text by itself: to copy a path out of the dashboard, hold the terminal's bypass modifier (usually `Shift`) while dragging, or set this variable and keep the keyboard-only view. The terminal is released again on every way out of the view, including an error or a panic.
+  - `DEV_PRUNE_NO_MOUSE`: set to any value to turn mouse support off in the dashboard, the `devp run` picker and the long-output viewer. Mouse support needs the terminal to hand every click to `devp`, and while it does the terminal cannot select text by itself: to copy a path out of the dashboard, hold the terminal's bypass modifier (usually `Shift`) while dragging, or set this variable and keep the keyboard-only view. The terminal is released again on every way out of the view, including an error or a panic.
 - **Interactive TUI Keybindings**:
   | Key | Action |
   | :--- | :--- |
   | `↑` `↓` / `k` `j` | Move the selection |
+  | `←` `→` | Scroll the table sideways one column, when the terminal is too narrow for all of them. The table's frame says how many columns are hidden on each side (`← 1 more  |  2 more →`) |
   | `PgUp` `PgDn` | Jump ten rows |
   | `Home` `End` / `g` `G` | Jump to the first or last row |
   | `s` | Cycle the sort: relevance, size, longest idle, name |
@@ -391,9 +434,11 @@ reads unambiguously:
   Mouse (off with `DEV_PRUNE_NO_MOUSE`):
   | Mouse | Action |
   | :--- | :--- |
-  | Click a row | Select it. Clicking the column header, a border or empty space does nothing |
+  | Click a row | Select it, and give the arrow keys back to the list. Clicking the column header, a border or empty space does nothing to the selection |
+  | Click inside the inspector | Give it the arrow keys, the same as `Tab` (only where there is more to scroll to) |
   | Double click a row | Toggle it, the same as `Space` (Prune-Select mode only; in Browse mode it just selects, so the mouse can never start a prune) |
   | Wheel over the table | Move the selection three rows, stopping at the first and last row |
+  | Sideways wheel, or `Shift` with the wheel, over the table | Scroll the columns one at a time, the same as `←` `→` |
   | Wheel over the inspector | Scroll the inspector three lines |
 
   A double click is two clicks on the same row within 400 ms. The mouse is ignored while an `i` is waiting for its `y`.
@@ -412,13 +457,23 @@ reads unambiguously:
   The inspector pane shows the selected repository in full: per-directory sizes,
   root-commit identity, idle window, last prune, lifetime space saved, detected adapters,
   a sparkline of its commits over the last 26 weeks, and the five largest entries inside
-  its bloat directories. It sits beside the table on a terminal at least 110 columns
+  its bloat directories. It also says, in a sentence, why a prune would leave the
+  repository alone, which lockfiles it found, which drive it lives on, how long it has
+  been missing if its folder is gone, and the `devp restore` command that puts back what
+  a prune removed. All of it is in `--json` too ([the keys](#devp-status---json)).
+  A repository Git refuses to read because another account owns the folder is shown as
+  blocked rather than as prunable, with [`devp trust --fix-ownership`](#18-devp-trust---json---fix-ownership)
+  as the way out. It sits beside the table on a terminal at least 110 columns
   wide, below the table on a narrower one at least 34 rows tall, and is left out on
   anything smaller. The commit history and the largest entries are read on a background
   thread, one repository at a time and only while the pane is on screen, so moving the
   selection never waits on a large `node_modules`.
 
   The terminal is restored on every exit path, including an error or a panic inside the view.
+
+  Every column is sized to what it holds. On a terminal too narrow for all of them, a
+  column is shown whole or not at all, and the row number and repository name stay put;
+  `←` and `→` move the others into view.
 
   The header shows two totals, not one. **Ready now** is what a prune would reclaim
   today — the sum over the repositories that are actually idle enough to be candidates.
@@ -501,7 +556,8 @@ reads unambiguously:
   - **Dry runs**: `devp run --dry-run` prints which caches it would trim and clears nothing. A manual `devp run` that nobody confirmed also only prints them.
   - **Seeing it coming**: with the setting on or off, `devp caches` marks any cache over the limit as plain information, and `devp doctor` mentions an over-limit Go build or ccache cache as a note without changing its exit code.
 - **Telling it what nothing needs any more**: beside each manager the report now says how many of your registered repositories actually use it, and what its cache works out to per repository — two repositories sharing a 12 GiB cache is 6 GiB each and worth a look, forty sharing the same 12 GiB is 300 MiB each and is the cache doing its job. A manager no registered repository uses at all is the one case where a count is enough to act on, and [`devp caches clear --unused all`](#devp-caches-clear-manager---over-cap---unused---dry-run---yes---json) empties exactly those. The count ignores whether an adapter is enabled or opted in, because the question is which managers your projects *use*, not which ones a prune pass would touch. It is shown only for the nineteen managers that are also adapter names; the other twelve — `pip`, `conda`, `nuget`, `conan`, `hex`, `playwright`, `puppeteer`, `huggingface`, `cypress`, `electron`, `ccache` and `sccache` — have no adapter of the same name, so dev-prune says nothing about them rather than guessing that `venv` feeds `pip`, or that every `node_modules` on the disk feeds the Playwright browser cache. Nothing is counted at all until at least one registered repository is on disk — an empty registry would make every cache look unused, so `--unused` refuses to run instead.
-- **Telling it how big is too big**: a download cache is a bet that re-downloading costs more than the disk it occupies, and the bet stops paying somewhere. `devp config set cache_max_gb default=10` writes that ceiling down in gibibytes — GiB, the unit the report prints — for every manager at once, and `default=10,npm=4` gives one of them a figure of its own; a manager named outright is held to its own number and not also to the default. A manager over its cap is marked in the report — the cap is measured against the manager's whole footprint, so cargo's registry cache and its unpacked sources are weighed together. **Setting one still deletes nothing.** It marks, and [`devp caches clear --over-cap all`](#devp-caches-clear-manager---over-cap---unused---dry-run---yes---json) empties exactly what is marked, when you type it. Empty by default: no cache is too big until you say what too big is. `devp config wizard` sets caps as a column beside the adapter checklist.
+- **Telling it how big is too big**: a download cache is a bet that re-downloading costs more than the disk it occupies, and the bet stops paying somewhere. `devp config set cache_max_gb default=10` writes that ceiling down in gibibytes — GiB, the unit the report prints — for every manager at once, and `default=10,npm=4` gives one of them a figure of its own; a manager named outright is held to its own number and not also to the default. A manager over its cap is marked in the report — the cap is measured against the manager's whole footprint, so cargo's registry cache and its unpacked sources are weighed together. **Setting one still deletes nothing.** It marks, and [`devp caches clear --over-cap all`](#devp-caches-clear-manager---over-cap---unused---dry-run---yes---json) empties exactly what is marked, when you type it. Empty by default: no cache is too big until you say what too big is. `devp config wizard` sets caps as a column beside the adapter checklist. A value may be written `10`, `10G` or `10GB`.
+  - **The suggestion**: when a manager that dev-prune can empty holds more than 20 GiB and no `cache_max_gb` entry covers it, the report ends with a line naming it and the command that adds a 10 GB cap. The command carries every ceiling already set, because `config set` replaces the whole list, so a cap you chose by hand is never lost. Turning `recommendations` off silences the suggestion.
 - **The pnpm store that `pnpm store path` never mentions**: pnpm hardlinks its store into every `node_modules` it fills, and a hardlink cannot cross a filesystem — so projects on a drive that is not your home directory's get a store of their own at the root of *that* filesystem: `V:\.pnpm-store` on a second Windows drive, `/mnt/data/.pnpm-store` on Linux, `/Volumes/Work/.pnpm-store` on an external macOS volume. It is not a Windows idea — it is wherever a developer keeps projects off the system disk. `pnpm store path` only ever answers for the filesystem it is run on, so a machine-wide report asked from your home directory sees the small store beside it and misses the multi-gigabyte one holding your actual projects. dev-prune therefore looks for a store at the root of every filesystem that holds a registered repository, plus the one you are standing in, and gives each its own row. `pnpm store prune` acts on the filesystem it is run on too, so that row names the store in the command it prints — `pnpm store prune --store-dir <path>` — and runs exactly what it printed. `devp caches clear pnpm` empties every pnpm store found, and a `cache_max_gb` cap for `pnpm` is measured against all of them together.
 - **The engine that is usually bigger than all of them put together**: under the table the report adds one line per container engine installed — Docker, Podman, nerdctl, finch and Apple's `container` — with what it is holding and how much of that it says it could give back. It is there because the mistake this report exists to prevent is clearing 6 GiB of npm cache while a Docker install nobody has looked at in a year sits on 40 GiB. Container disk is **not** in the total above and never will be, because that total answers "what would `devp caches clear all` give back" and `all` never reaches an engine — re-pulling every base image is not something to type by accident. [`devp caches docker`](#devp-caches-docker--devp-caches-podman--devp-caches-containers-engine) is the detailed version, and [`devp caches clear docker`](#devp-caches-clear-engine---dry-run---yes---json) runs the narrow prune commands for you, once you name the engine.
 - **What it looks at**:
@@ -667,7 +723,7 @@ Also takes `--except <MANAGERS>` with `all`, and a comma-separated list as the t
     | Key | Default | Meaning |
     | :--- | :---: | :--- |
     | `language` | `en` | Which catalogue dev-prune draws its own headings and summary lines from: `en`, `zh`, `hi`, `te`, `ta`, `kn`, `ml`, `bn`, `mr`, `gu`, `pa` or `sa`. Everything a script reads stays English in every one of them — `--json`, exit codes, flag names, config keys and adapter names — so translating the interface can never change what a pipeline sees. A key a catalogue has not translated falls back to English rather than printing blank. `DEV_PRUNE_LANG=te devp run` overrides the setting for one command; the OS locale is deliberately never consulted. English is the only catalogue a native speaker has reviewed, and `devp config set language` says so when the one you picked has not been — see [TRANSLATIONS.md](TRANSLATIONS.md) |
-    | `recommendations` | `true` | Whether `devp run --dry-run` ends with the `Detected, but switched off` section naming the opt-in adapters that would have found something, and whether the `--json` document carries the matching `recommendations` key. Changes nothing about what is scanned or deleted; turn it off once you have made your adapter choices and the reminder has become noise |
+    | `recommendations` | `true` | Whether `devp run --dry-run` ends with the `Detected, but switched off` section naming the opt-in adapters that would have found something, and whether the `--json` document carries the matching `recommendations` key. Changes nothing about what is scanned or deleted; turn it off once you have made your adapter choices and the reminder has become noise. It also silences the large-cache suggestion and the one-time GitHub star line |
 
     **What gets pruned** — The size and age of what a pass will consider at all.
 
@@ -685,7 +741,7 @@ Also takes `--except <MANAGERS>` with `all`, and a comma-separated list as the t
     | Key | Default | Meaning |
     | :--- | :---: | :--- |
     | `require_confirmation` | `true` | Whether a prune pass asks before deleting |
-    | `allow_manifest_rewrite` | `false` | Whether verification may *repair* a lockfile that has drifted from its manifest, instead of refusing. Off, every adapter verifies read-only; on, each runs its writing form (`npm install --package-lock-only`, `uv lock`, `cargo generate-lockfile`, `go mod tidy`, …) |
+    | `allow_manifest_rewrite` | `false` | Whether verification may *repair* a lockfile that has drifted from its manifest, instead of refusing. Off, every adapter verifies read-only; on, each runs its writing form (`npm install --package-lock-only`, `uv lock`, `cargo generate-lockfile`, `go mod tidy`, …). If the writing form fails and a lockfile was already there, the read-only check still runs and the prune proceeds if it passes, so turning this on never prunes less than leaving it off (npm 12 can refuse the writing form with `EALLOWREMOTE` on a lockfile `npm ci --dry-run` accepts) |
     | `command_timeout_secs` | `600` | Ceiling on any one package-manager command dev-prune runs — the lockfile check before a delete, and the reinstall `devp restore` performs. Nothing is compiled under it: the opt-in build adapters run no command at all during a prune. The one exception is a restore whose install builds a native module. The limit is per command, not per run, and scans have no overall limit: only a single `git` call that stops answering is cut off, after 120 seconds, and that repository is skipped for the pass |
 
     **Build trees — off by default** — Everything here comes back by recompiling rather than downloading, which is minutes rather than seconds. That is the whole reason each one is a switch.
@@ -728,7 +784,7 @@ Also takes `--except <MANAGERS>` with `all`, and a comma-separated list as the t
     | `auto_config` | `false` | Whether `devp init` / `devp link` write a default `.devprune.json` into newly registered repositories |
     | `auto_daemon` | `true` | Whether that pass may register the OS scheduler |
     | `auto_discover` | `true` | Whether the scheduled background pass looks for unregistered repositories by itself, using the same sources as [`devp init --auto`](#1-devp-init-paths). Registering is not pruning — a discovered repository is still only touched once it is idle and a lockfile proves the directory rebuildable — and a repository holding an `ignore.devprune.json` is never registered. Which arrivals reach the hooks and which only discovery can catch: [How a repository gets registered](BACKGROUND_AUTOMATION.md#how-a-repository-gets-registered) |
-    | `check_interval_days` | `2` | How often the OS scheduler runs a pass |
+    | `check_interval_days` | `2` | How often the OS scheduler runs a pass. Saving a new value updates the registered schedule as well, and says so; if the scheduler refuses, it says that instead and names `devp daemon install` |
     | `auto_hooks` | `true` | Whether that pass may install the global Git hooks |
     | `auto_hooks_chain` | `false` | Whether it may take a `core.hooksPath` another tool holds, forwarding every hook on to it. Off by default because that setting is one slot, global to the machine, and already somebody else's: taking it rewires husky, pre-commit or lefthook for every repository you have |
 
@@ -777,11 +833,17 @@ Also takes `--except <MANAGERS>` with `all`, and a comma-separated list as the t
     `cache_max_gb` is the one suggestion that is not a yes-or-no. Any ceiling counts as
     having taken it: a machine with `npm=4` set by hand reads as done, is never listed
     as outstanding, and is never overwritten by `config recommended`.
-  - `config recommended [--with-cautious]`: Turn on everything in the first tier, in one
+  - `config recommended [--with-cautious] [--detected]`: Turn on everything in the first tier, in one
     command. It reads the same table the configurator reads, so the shortcut and the
     walkthrough can never disagree about what "recommended" means. A setting already
     satisfied is listed under **Already set** and left exactly as it is — for
     `cache_max_gb`, that means any ceiling you chose yourself survives.
+
+    `--detected` switches on only the build tools that a registered repository uses,
+    judged by the same detection `devp run --dry-run` reports. The rest are listed under
+    **Left off: no registered repository needs these**, each with the `devp config set`
+    command that turns it on. With no repositories registered there is nothing to detect,
+    and it says so.
 
     `--with-cautious` adds the second tier. Without it, `allow_manifest_rewrite` is
     named, explained and left alone — a command nobody passed a flag to is not the
@@ -1042,7 +1104,7 @@ silently when none is available.
 ```jsonc
 {
   "schema": 1,
-  "version": "1.24.0",
+  "version": "1.25.0",
   "command": "run",
   "dry_run": true,
   "results": [
@@ -1099,6 +1161,15 @@ silently when none is available.
         "freed_bytes": 34359738368
       }
     ]
+  },
+  // Only when Git refused to read at least one repository's owner, so its age was
+  // unknown and nothing in it was pruned. Additive: absent otherwise. `needs_consent`
+  // is always true: the fix writes the user's global Git config, so show `paths` and
+  // ask before running `fix_command`.
+  "git_ownership": {
+    "paths": ["D:/Code/restored-api"],
+    "fix_command": "devp trust --fix-ownership --yes",
+    "needs_consent": true
   }
 }
 ```
@@ -1133,7 +1204,7 @@ which fits the additive contract: consumers already handle the key being absent.
 ```jsonc
 {
   "schema": 1,
-  "version": "1.24.0",
+  "version": "1.25.0",
   "command": "status",
   "config_path": "~/.config/dev-prune/registry.json",
   "integrations": { "daemon": "...", "git_hooks": "..." },
@@ -1173,23 +1244,56 @@ which fits the additive contract: consumers already handle the key being absent.
       // AI-assistant tool output at the repository root, always present, empty when
       // neither is here. Report-only: never folded into `reclaimable_bytes` or
       // `directories`, and never a `run` candidate. See "Tools" below.
-      "tools": [{ "name": "graphify", "path": "~/Code/api/graphify-out", "bytes": 1319413760 }]
+      "tools": [{ "name": "graphify", "path": "~/Code/api/graphify-out", "bytes": 1319413760 }],
+      // What the inspector pane shows. Every key below is always present: null or empty
+      // where there is nothing to say.
+      "why_not_candidate": null,  // a sentence when a prune would leave it alone, null for a candidate
+      "restore_command": "devp restore ~/Code/api",  // null when there is nothing to put back
+      "identity": "9f2c1e0a4b7d",  // root-commit identity, null for a repository registered before 1.4.0
+      "volume": { "id": "C:", "label": "System" },  // null when no volume has been recorded
+      "missing_since": null,  // RFC 3339, set while the path is missing
+      "lockfiles": [{ "adapter": "pnpm", "files": ["pnpm-lock.yaml"] }],
+      "commits_per_week": [0, 2, 5 /* ... 26 weeks, oldest first */],  // null when git would not read the history
+      "largest": [{ "name": "node_modules/.pnpm/typescript@5.4.5", "bytes": 62914560 }]
       // "error" — present only when `state` is `config_error`, carrying the parse failure
     }
   ],
   // Repositories on a drive that is not connected, sorted by drive and then path. Not in
   // `repositories`: nothing about them is known. Always present, empty when every drive
   // is connected.
-  "inactive": [{ "path": "E:\\Code\\old-api", "drive": "E:" }]
+  "inactive": [{ "path": "E:\\Code\\old-api", "drive": "E:" }],
+  // What the last scheduled pass did. Absent until one has been recorded; a manual
+  // `devp run` never writes it. The same data as `last-scheduled-pass.json` in the
+  // config directory.
+  "last_scheduled_pass": {
+    "started_at": "2026-12-05T03:00:02+00:00",
+    "finished_at": "2026-12-05T03:01:40+00:00",  // null while it is still running
+    "state": "finished",  // running | finished | failed | skipped
+    "message": null,  // why the pass failed or was skipped
+    "devp_version": "1.25.0",
+    "devp_path": "~/.local/bin/devpw",
+    "settings": { "idle_days": 15, "check_interval_days": 2, "allow_manifest_rewrite": false,
+                  "command_timeout_secs": 600, "min_size_mb": 0, "require_confirmation": true,
+                  "auto_update": true },  // null when the pass ended before the registry was read
+    "bytes_freed": 481296384,
+    "repositories": [
+      { "path": "~/Code/api", "directory": "node_modules", "adapter": "pnpm",
+        "outcome": "pruned",  // pruned | skipped | failed
+        "reason": "Idle for 31 days." }
+    ]
+  }
 }
 ```
 
-`inactive` and `totals.inactive_repositories` are additive: `schema` stays `1`, and every
+The inspector keys, `last_scheduled_pass` and the `untrusted_owner` state are additive in
+the same way. `inactive` and `totals.inactive_repositories` are additive: `schema` stays `1`, and every
 existing field is unchanged. `devp run --json` leaves inactive repositories out of its rows
 and totals, the same as its human output.
 
-`state` is one of `candidate`, `active`, `ignored`, `no_bloat`, `path_missing`, or
-`config_error`. A repository on a drive that is not connected has no `state` because it
+`state` is one of `candidate`, `active`, `ignored`, `no_bloat`, `path_missing`,
+`config_error`, or `untrusted_owner`. The last means Git refuses to read the folder
+because another account owns it; `why_not_candidate` says so and names
+`devp trust --fix-ownership`. A repository on a drive that is not connected has no `state` because it
 is not in `repositories`; it appears in `inactive`. `last_activity` is the later of the last commit and the newest source file
 mtime — the same value the idle decision uses, so the two can never disagree.
 
@@ -1208,7 +1312,7 @@ root-only; a tool configured to write its output somewhere else is not found.
 ```jsonc
 {
   "schema": 1,
-  "version": "1.24.0",
+  "version": "1.25.0",
   "command": "status --drift",
   "drift": [
     {
@@ -1236,7 +1340,7 @@ is the healthy state. Exit code is `0` either way — drift is a report, not a f
 ```jsonc
 {
   "schema": 1,
-  "version": "1.24.0",
+  "version": "1.25.0",
   "command": "stats",
   "history_starts_at": "1.1.0",  // the version that began recording the two sections below
   "detail_starts_at": "1.17.0",  // the version that began recording by_manager and by_trigger
@@ -1300,7 +1404,7 @@ them again.
 ```jsonc
 {
   "schema": 1,
-  "version": "1.24.0",
+  "version": "1.25.0",
   "command": "history",
   "detail_starts_at": "1.17.0",  // the version that began recording `removed` below
   "passes": [                    // newest first; `pass` is stable under --pass N
@@ -1357,7 +1461,7 @@ to a file.
 ```jsonc
 {
   "schema": 1,
-  "version": "1.24.0",
+  "version": "1.25.0",
   "command": "caches",
   "caches": [
     {
@@ -1439,7 +1543,7 @@ narrowed by which engines it was asked about.
 ```jsonc
 {
   "schema": 1,
-  "version": "1.24.0",
+  "version": "1.25.0",
   "command": "caches containers",
   "engines": [
     {
@@ -1504,7 +1608,7 @@ see [below](#devp-caches-clear-engine---json).
 ```jsonc
 {
   "schema": 1,
-  "version": "1.24.0",
+  "version": "1.25.0",
   "command": "caches clear",
   "dry_run": false,
   "caches": [
@@ -1558,7 +1662,7 @@ and one that reads `failed` sees that the clear did not finish.
 ```jsonc
 {
   "schema": 1,
-  "version": "1.24.0",
+  "version": "1.25.0",
   "command": "caches clear",
   "dry_run": false,
   "engine": "docker",
@@ -1596,7 +1700,7 @@ document, and the key never has a second value.
 ```jsonc
 {
   "schema": 1,
-  "version": "1.24.0",
+  "version": "1.25.0",
   "command": "trust",
   "guarantees": [
     {
@@ -1621,7 +1725,7 @@ document, and the key never has a second value.
       "path": "%APPDATA%/dev-prune/bin/dev-prune.exe",
       "channel": "install script",
       "sha256": "78feef18a95fa15c7a8c3288f220055fcfa0f75d1635f5370697c8878ffdbc1a",
-      "version": "1.24.0",
+      "version": "1.25.0",
       "marker": "latest release",
       "running": true,
       "scan_report": "https://www.virustotal.com/gui/file/78feef18a95fa15c7a8c3288f220055fcfa0f75d1635f5370697c8878ffdbc1a",
@@ -1665,14 +1769,14 @@ purpose: one is about the project, the other only about this disk.
 ```jsonc
 {
   "schema": 1,
-  "version": "1.24.0",
+  "version": "1.25.0",
   "command": "installs",
   "installs": [
     {
       "path": "~/.cargo/bin/dev-prune",
       "canonical_path": "~/.cargo/bin/dev-prune",
       "channel": "cargo",
-      "version": "1.24.0",
+      "version": "1.25.0",
       "on_path": true,
       "path_position": 3,
       "roles": ["shell"],
@@ -1749,7 +1853,7 @@ jq` is always safe. Exit codes are unchanged by `--json`.
 ---
 
 ### 11. `devp setup [--status]`
-- **Description**: Installs whatever dev-prune integration is missing and leaves the rest alone: the `devp` alias, the managed binary directory on your `PATH` (a user `PATH` entry on Windows, `~/.local/bin` symlinks elsewhere — this is what keeps `devp` working after the venv or npx cache it was installed from disappears), the exported `SKILL.md`, the skill installed into any detected AI agent skills directory (`~/.claude/skills/dev-prune/`), the file-manager icon registration for `*.devprune.json`, the global Git auto-registration hooks, and the OS scheduler. On Windows, a scheduler that is already installed gets its `devpw.exe` reconciled against the running release in the same pass: the scheduled task runs devpw itself, so nothing devpw does can ever replace devpw, and this pass is the first place freshly upgraded console code runs unattended enough to close that loop (it stands down under `DEV_PRUNE_OFFLINE` and `version_lock`, and only moves an existing, stale twin forward). Safe to run repeatedly — it is the same pass the install scripts run, the same one `devp init` runs, and the same one that runs by itself on the first command after an upgrade. Typing it is also the durable yes to the first-run question: a machine where the setup walkthrough was quit — or never shown — treats `devp setup` as the answer, and upgrades maintain what it installed from then on.
+- **Description**: Installs whatever dev-prune integration is missing and leaves the rest alone: the `devp` alias, the managed binary directory on your `PATH` (a user `PATH` entry on Windows, `~/.local/bin` symlinks elsewhere — this is what keeps `devp` working after the venv or npx cache it was installed from disappears), the exported skill (`SKILL.md` and its `references/` folder), the skill installed into any detected AI agent skills directory (`~/.claude/skills/dev-prune/`), the file-manager icon registration for `*.devprune.json`, the global Git auto-registration hooks, and the OS scheduler. On Windows, a scheduler that is already installed gets its `devpw.exe` reconciled against the running release in the same pass: the scheduled task runs devpw itself, so nothing devpw does can ever replace devpw, and this pass is the first place freshly upgraded console code runs unattended enough to close that loop (it stands down under `DEV_PRUNE_OFFLINE` and `version_lock`, and only moves an existing, stale twin forward). A scheduler that is already installed is also compared with this release and your settings (interval, program, working directory, description, power settings) and patched in place where it has drifted, keeping the time of day you already have; if the scheduler refuses the update, that is remembered in `scheduler-sync-refused` and the pass does not retry it until `devp daemon install`. The skill is kept current the same way: `setup` and the first command after an upgrade rewrite any copy that is behind this release, repair a file that was changed or deleted, and remove files a newer layout dropped only when devp wrote them and they are unchanged. An older devp never overwrites a newer skill. It also offers [`devp trust --fix-ownership`](#18-devp-trust---json---fix-ownership) when Git refuses to read a registered repository. Safe to run repeatedly — it is the same pass the install scripts run, the same one `devp init` runs, and the same one that runs by itself on the first command after an upgrade. Typing it is also the durable yes to the first-run question: a machine where the setup walkthrough was quit — or never shown — treats `devp setup` as the answer, and upgrades maintain what it installed from then on.
 - **`--status`**: Report what is installed, what is not, and which automation settings are in force. Changes nothing.
 - **Skips, rather than forces**:
   - Git hooks, when `git` is not on `PATH` (with instructions to install it), or when `core.hooksPath` already belongs to husky, pre-commit or lefthook and `auto_hooks_chain` is off. Take the slot without displacing that tool: `devp hook install --chain`.
@@ -1770,10 +1874,11 @@ See [Background Automation](BACKGROUND_AUTOMATION.md) for the full decision flow
 ### 12. `devp doctor [PATH] [--fix]`
 - **Description**: One read-only pass that answers "why is this not doing what I expect". Without a path it checks the installation; with one it checks that repository and ends by naming the single reason a prune pass would or would not touch it. Plain `doctor` changes nothing — no config is created, no integration installed, no package manager run — and when some of what it found is repairable, its verdict says how many findings `--fix` would mend. Repositories on a drive that is not connected are reported as one `Inactive` note naming the drives; `--fix` does not write into them.
 - **Cache size limit note**: without a path, doctor also adds a "Cache size limit" note when the Go build cache or the ccache cache is over `cache_limit_gib`. It is informational: it never adds a warning and never changes the exit code.
-- **Without a path** it reports: version, executable location, whether `devp` sits beside it and whether that directory is on `PATH`; **which package manager installed this copy, and the exact commands that upgrade and remove it through that manager** — the installers, cargo, npm, bun, pnpm, yarn, uv, pipx, pip, WinGet, Scoop or Homebrew, never a warning, because an unrecognised location is a valid way to run a binary; **the install receipt**, for a copy one of the install scripts wrote — its version, which of `install.sh` and `install.ps1` wrote it, and the date, read from `<bindir>/install.json` rather than worked out again, and simply absent for every other channel because a date belonging to a different file is worse than no date; **any other copy of dev-prune on the machine that runs a different version** — `PATH` plus every fixed directory those managers install into, searched even when they are not on `PATH`, because a copy nobody can see is a copy nobody upgrades and the one that runs the day `PATH` changes (nothing is deleted: the manager that installed a copy is the only thing that should remove it); **the windowless scheduler binary** (`devpw.exe`, Windows), checked by build stamp against the running version, because the scheduled task runs that file and a stale one silently runs old code every night, with `devp update --install` named as the fix; the config directory and whether `registry.json` parses; every stored setting revalidated against the range its own `config set` enforces; `SKILL.md`, file icons, Git hook state, the scheduler and the three `auto_*` settings; the package-manager binaries the registered repositories actually need; the registry's own health (missing paths, unreadable per-repo configs, reclaimable totals); and the release-check state.
+- **Without a path** it reports: version, executable location, whether `devp` sits beside it and whether that directory is on `PATH`; **which package manager installed this copy, and the exact commands that upgrade and remove it through that manager** — the installers, cargo, npm, bun, pnpm, yarn, uv, pipx, pip, WinGet, Scoop or Homebrew, never a warning, because an unrecognised location is a valid way to run a binary; **the install receipt**, for a copy one of the install scripts wrote — its version, which of `install.sh` and `install.ps1` wrote it, and the date, read from `<bindir>/install.json` rather than worked out again, and simply absent for every other channel because a date belonging to a different file is worse than no date; **any other copy of dev-prune on the machine that runs a different version** — `PATH` plus every fixed directory those managers install into, searched even when they are not on `PATH`, because a copy nobody can see is a copy nobody upgrades and the one that runs the day `PATH` changes (nothing is deleted: the manager that installed a copy is the only thing that should remove it); **the windowless scheduler binary** (`devpw.exe`, Windows), checked by build stamp against the running version, because the scheduled task runs that file and a stale one silently runs old code every night, with `devp update --install` named as the fix; the config directory and whether `registry.json` parses; **the last scheduled pass**: when it ran, how many repositories it pruned, skipped and failed, and the first few failures by name, read from `last-scheduled-pass.json` and a warning only; **the registered schedule against your settings**, with `--fix` repairing a drifted one; **Git ownership**, a warning naming how many registered repositories Git refuses to read; every stored setting revalidated against the range its own `config set` enforces; `SKILL.md`, file icons, Git hook state, the scheduler and the three `auto_*` settings; the package-manager binaries the registered repositories actually need; the registry's own health (missing paths, unreadable per-repo configs, reclaimable totals); and the release-check state.
 - **Duplicate installs**: without a path, doctor also lists every `devp` it finds (the running one, the managed copy and those on `PATH`) with its path and version. More than one distinct version is a warning, never a failure: it names each copy, which one the scheduled task runs, which one the Git hook shims call, and points at `devp installs` for the full list and `devp installs clean` to remove the extras (doctor itself runs nothing). The same version in several places is an info line only. A `registry.json` written by a newer devp than this one is a separate warning; this copy still reads it but will not write it (see [One devp per device](BACKGROUND_AUTOMATION.md#one-devp-per-device)).
+- **With a path** (`devp doctor .`) it also says what the last scheduled pass did with that repository, and why, when it skipped it or failed on it.
 - **With a path** (`devp doctor .`) it reports: whether it is a Git repository, whether it is registered, any opt-out in force, whether `.devprune.json` parses, what it overrides, and any key in it that dev-prune does not read (a warning, not an error — unknown keys are tolerated so a newer file never bricks an older dev-prune, which makes this the one place a typo'd key is ever pointed out), the effective idle threshold against real activity, the effective size floor and scan depth, then every discovered project with its manager, whether the file that gates it is present, and each bloat directory's size and status.
-- **`--fix`** — diagnosis first, then treatment: run the same checks, then repair what they found. It mends *installed-but-broken* only — a stale or missing `devp` twin, a `devpw.exe` scheduler binary behind the running release (its own verified download from GitHub Releases, and the one repair that touches the network: it stands down under `DEV_PRUNE_OFFLINE` and `version_lock`), a missing `SKILL.md` export, Git hooks or a scheduler entry whose recorded binary no longer exists, a chained hook set that has drifted from the tool it forwards to, and registry entries whose repository is gone (the same cleanup as `devp unlink --missing`). Each repair is the corresponding `devp setup` pass re-run, so a repair can never do more than setup itself would; each re-checks state first, so a finding that healed in the meantime reports "already in place". It never performs a first-time install (that is `devp setup`'s job, gated by your `auto_*` settings), never touches an unreadable `registry.json` (a parse failure is for you to look at, not for a tool to guess at), and with `DEV_PRUNE_NO_AUTO_SETUP=1` set it skips every repair that writes outside the config directory, naming the command to run yourself. Problems `--fix` cannot mend are re-listed as such. Cannot be combined with a `PATH` — repository findings (not a Git repo, opted out, idle) are facts about your project, not breakage to mend.
+- **`--fix`** — diagnosis first, then treatment: run the same checks, then repair what they found. It mends *installed-but-broken* only — a stale or missing `devp` twin, a `devpw.exe` scheduler binary behind the running release (its own verified download from GitHub Releases, and the one repair that touches the network: it stands down under `DEV_PRUNE_OFFLINE` and `version_lock`), a missing or outdated skill export or agent-skill copy, a scheduler entry that has drifted from this release or from `check_interval_days`, Git ownership refusals (it shows the list and asks, default No, and without a terminal it only names `devp trust --fix-ownership`), Git hooks or a scheduler entry whose recorded binary no longer exists, a chained hook set that has drifted from the tool it forwards to, and registry entries whose repository is gone (the same cleanup as `devp unlink --missing`). Each repair is the corresponding `devp setup` pass re-run, so a repair can never do more than setup itself would; each re-checks state first, so a finding that healed in the meantime reports "already in place". It never performs a first-time install (that is `devp setup`'s job, gated by your `auto_*` settings), never touches an unreadable `registry.json` (a parse failure is for you to look at, not for a tool to guess at), and with `DEV_PRUNE_NO_AUTO_SETUP=1` set it skips every repair that writes outside the config directory, naming the command to run yourself. Problems `--fix` cannot mend are re-listed as such. Cannot be combined with a `PATH` — repository findings (not a Git repo, opted out, idle) are facts about your project, not breakage to mend.
 - **Exit codes**: `0` when everything works, warnings included — a missing scheduler should not fail a script. `1` only for something actually broken: an unreadable `registry.json`, an out-of-range setting, a registered path that no longer exists, a directory that is not a Git repository, or a `devpw.exe` behind the running release *while the scheduler is registered to run it*: that copy runs old code unattended every night, which is breakage, not a nuisance. The same drift on a twin the scheduler does not run is only a warning. `--fix` exits `0` when everything it found was repaired, `1` when any repair failed, was skipped, or was out of its reach.
 - **Examples**:
   ```bash
@@ -1786,7 +1891,8 @@ See [Background Automation](BACKGROUND_AUTOMATION.md) for the full decision flow
 ---
 
 ### 13. `devp skill [--agent <EDITOR> | --detected] [--prompt <KIND>] [--copy] [--rules-file <path>]`
-- **Description**: Exports [`SKILL.md`](../.agents/skills/dev-prune/SKILL.md) into the config directory, installs it into any detected on-disk agent skills directory (`~/.claude/skills/dev-prune/` — the same install `devp setup` performs automatically), reports which of the editors below this machine or repository shows traces of, and displays ready-to-copy AI Agent onboarding prompts for whichever assistant you use.
+- **Description**: Exports the skill, a short [`SKILL.md`](../.agents/skills/dev-prune/SKILL.md) plus the `references/*.md` files an agent opens on demand, into the config directory, installs it into any detected on-disk agent skills directory (`~/.claude/skills/dev-prune/` — the same install `devp setup` performs automatically), reports which of the editors below this machine or repository shows traces of, and displays ready-to-copy AI Agent onboarding prompts for whichever assistant you use.
+- **Versioning**: the skill is versioned with the crate. Each copy carries a `skill-manifest.json` listing the files devp wrote and a SHA-256 for each. When the binary is newer, the copy is rewritten (atomically, so an agent never reads half a file), a file you edited or added yourself is left alone, and a file a newer layout dropped is removed only if it is listed in the manifest and still matches its hash. A copy from a newer devp is never downgraded. A skill installed as a single `SKILL.md` by an older release is migrated on the next command, and `devp doctor --fix` repairs a missing file.
 - **The detection report**: an editor counts as detected when its home-directory footprint exists (`~/.cursor`, `~/.continue`, `~/.antigravity-ide`, …), when its extension is installed under a VS Code-family editor's extensions directory (Cline, Roo Code, Kilo Code, Continue, Amazon Q, GitHub Copilot), or when the current repository carries its config directory — evidence the *team* uses it even if this machine never has. Detection is pure `exists()` checks: nothing is executed, nothing is written. Each detected row shows whether this repository's rules are current, stale, or missing, and the exact `--agent` command that writes them.
 - **`--detected`**: writes rules for every editor on that report into the current repository in one pass — the batch form of `--agent`. Like `--agent`, it must be run from a repository root, and it conflicts with `--agent`, `--prompt` and `--rules-file` (name one editor or take them all, not both).
 - **`--prompt <workspace|agent>`**: prints just that one onboarding prompt on its own, with no header, checkmark or fence, so it can be piped or scripted instead of read from a decorated block. Writes nothing: no `SKILL.md` export, no skill-directory install. Conflicts with `--agent`, `--rules-file` and `--detected`.
@@ -1921,7 +2027,7 @@ See [Background Automation](BACKGROUND_AUTOMATION.md) for the full decision flow
 - **Row marks**: `+` guaranteed or safe, `!` widened, blank for a neutral fact (a path, a count).
 - **Flags**:
   - `--json` — emit one machine-readable document instead of the table.
-  - `--fix-ownership` — add every registered repository Git currently refuses to read to your global `safe.directory` list. Git's *"detected dubious ownership"* refusal fires when the account that owns a working tree on disk is not the account running Git — routine after a Windows reinstall, a restored backup, or a drive moved between machines. It matters here because dev-prune dates a repository by its last commit: one Git will not read has no known age, so it is never pruned and `devp run` reports it as unexaminable. The repair prints the full list first and asks; paths are written with forward slashes, the only spelling Git compares against even on Windows, and a path already in the list is not added twice. Cannot be combined with `--json`.
+  - `--fix-ownership` — add every registered repository Git currently refuses to read to your global `safe.directory` list. Git's *"detected dubious ownership"* refusal fires when the account that owns a working tree on disk is not the account running Git — routine after a Windows reinstall, a restored backup, or a drive moved between machines. It matters here because dev-prune dates a repository by its last commit: one Git will not read has no known age, so it is never pruned and `devp run` reports it as unexaminable. The repair prints the full list first and asks (default No); it only ever adds a single registered folder that exists on the drive it was registered on, never `*` or a folder ending in `/*`. The same question is put at the places the refusal is noticed: an interactive `devp run`, `devp setup` and `devp doctor --fix`. It is never put to `--json`, `--yes`, `--daemon` or `--dry-run`, without a terminal, or in CI. Paths are written with forward slashes, the only spelling Git compares against even on Windows, and a path already in the list is not added twice. Cannot be combined with `--json`.
   - `--yes` — answer yes to that confirmation. Only valid with `--fix-ownership`.
 - **Exit code**: always `0`. A widened setting is a choice, not a failure — use [`devp doctor`](#12-devp-doctor-path---fix) for something that exits non-zero on breakage.
 - **Examples**:
@@ -1951,7 +2057,7 @@ See [Background Automation](BACKGROUND_AUTOMATION.md) for the full decision flow
   ```json
   {
     "schema": 1,
-    "version": "1.24.0",
+    "version": "1.25.0",
     "channel": "installer",
     "installed_by": "install.sh",
     "installed_at": "2026-08-25T09:14:02Z",
@@ -2050,11 +2156,11 @@ Executing `devp -V` prints detailed diagnostic information:
 | | | ||  _|   \ \ / /    | |_) | |_) | | | |  \| |  _|  
 | |_| || |___   \ V /     |  __/|  _ <| |_| | |\  | |___ 
 |____/ |_____|   \_/      |_|   |_| \_\\___/|_| \_|_____|
-                                                  v1.24.0 · install script
+                                                  v1.25.0 · install script
 Every dependency directory on this machine, in one command.
 Only what a lockfile can rebuild, and `devp restore --last-run` puts it back.
 
-dev-prune (devp) v1.24.0
+dev-prune (devp) v1.25.0
   Binary Aliases:  dev-prune | devp
   Author:          VKrishna04
   Repository:      https://github.com/Life-Experimentalist/dev-prune

@@ -3,12 +3,12 @@
 
 // macOS LaunchAgent integration.
 
-use crate::constants::MACOS_LAUNCHD_LABEL as LABEL;
-use crate::daemon::{DaemonStatus, get_exe_path};
+use crate::constants::{self, MACOS_LAUNCHD_LABEL as LABEL};
+use crate::daemon::{DaemonStatus, Drift, definition_changes, get_exe_path, managed_program};
 use anyhow::{Context, Result};
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Get the path to the LaunchAgent plist file.
@@ -34,10 +34,16 @@ fn xml_escape(s: &str) -> String {
 /// Generates the plist XML content.
 pub fn generate_plist_content(exe_path: &str, interval_days: u64) -> String {
     let interval_secs = interval_days.max(1).saturating_mul(86_400);
+    let folder = Path::new(exe_path)
+        .parent()
+        .map(|dir| dir.to_string_lossy().into_owned())
+        .filter(|dir| !dir.is_empty())
+        .unwrap_or_else(|| "/".to_string());
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
+<!-- {} -->
 <dict>
     <key>Label</key>
     <string>{}</string>
@@ -50,11 +56,15 @@ pub fn generate_plist_content(exe_path: &str, interval_days: u64) -> String {
     </array>
     <key>StartInterval</key>
     <integer>{}</integer>
+    <key>WorkingDirectory</key>
+    <string>{}</string>
 </dict>
 </plist>"#,
+        constants::SCHEDULER_DESCRIPTION,
         LABEL,
         xml_escape(exe_path),
-        interval_secs
+        interval_secs,
+        xml_escape(&folder)
     )
 }
 
@@ -68,7 +78,11 @@ pub fn install(interval_days: u64) -> Result<()> {
         fs::create_dir_all(parent)?;
     }
     fs::write(&plist_path, plist_content)?;
+    reload(&plist_path)
+}
 
+/// Make launchd read the plist again.
+fn reload(plist_path: &Path) -> Result<()> {
     // `load` on a label that is already loaded is a no-op that leaves the OLD job
     // definition running, so a reinstall that changed the interval or repaired the
     // binary path would report success and change nothing. Unload first; failing
@@ -90,6 +104,60 @@ pub fn install(interval_days: u64) -> Result<()> {
             String::from_utf8_lossy(&output.stderr)
         )
     }
+}
+
+/// The days between runs the plist asks for.
+fn parse_interval_days(plist: &str) -> Option<u64> {
+    let rest = &plist[plist.find("<key>StartInterval</key>")?..];
+    let start = rest.find("<integer>")? + "<integer>".len();
+    let end = start + rest[start..].find("</integer>")?;
+    Some(rest[start..end].trim().parse::<u64>().ok()? / 86_400)
+}
+
+/// The plist as it should read, when the one on disk differs from it anywhere.
+fn pending_update(interval_days: u64) -> Option<(PathBuf, String, Vec<String>)> {
+    let path = get_plist_path().ok()?;
+    let current = fs::read_to_string(&path).ok()?;
+    let registered = parse_program_path(&current);
+    let program = managed_program().or_else(|| registered.clone())?;
+    let wanted = generate_plist_content(&program.to_string_lossy(), interval_days);
+    if wanted == current {
+        return None;
+    }
+    let changes = definition_changes(
+        parse_interval_days(&current),
+        interval_days,
+        registered.as_deref(),
+        &program,
+    );
+    Some((path, wanted, changes))
+}
+
+/// Rewrite and reload a plist that has drifted. Never creates one.
+pub fn apply_registration(interval_days: u64) -> Result<Vec<String>> {
+    let Some((path, wanted, changes)) = pending_update(interval_days) else {
+        return Ok(Vec::new());
+    };
+    fs::write(&path, wanted)?;
+    reload(&path)?;
+    Ok(changes)
+}
+
+pub fn registration_drift(interval_days: u64) -> Option<Drift> {
+    let (_, _, changes) = pending_update(interval_days)?;
+    Some(Drift {
+        changes,
+        refused: false,
+    })
+}
+
+pub fn describe_registration() -> Option<String> {
+    let plist = fs::read_to_string(get_plist_path().ok()?).ok()?;
+    Some(format!(
+        "every {} day(s), runs {}",
+        parse_interval_days(&plist)?,
+        parse_program_path(&plist)?.display()
+    ))
 }
 
 /// Uninstalls the macOS LaunchAgent.
@@ -200,6 +268,15 @@ mod tests {
     fn test_generate_plist_honours_interval() {
         assert!(generate_plist_content("/x", 7).contains("<integer>604800</integer>"));
         assert!(generate_plist_content("/x", 0).contains("<integer>86400</integer>"));
+    }
+
+    #[test]
+    fn the_plist_says_what_it_is_and_where_it_runs() {
+        let content = generate_plist_content("/usr/local/bin/dev-prune", 3);
+        assert!(content.contains(constants::SCHEDULER_DESCRIPTION));
+        assert!(content.contains("<key>WorkingDirectory</key>"));
+        assert!(content.contains("<string>/usr/local/bin</string>"));
+        assert_eq!(parse_interval_days(&content), Some(3));
     }
 
     #[test]

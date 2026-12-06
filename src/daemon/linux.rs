@@ -3,11 +3,12 @@
 
 // Linux systemd user service and timer integration.
 
-use crate::daemon::{DaemonStatus, get_exe_path};
+use crate::constants;
+use crate::daemon::{DaemonStatus, Drift, definition_changes, get_exe_path, managed_program};
 use anyhow::{Context, Result};
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Get the path to the systemd user config directory.
@@ -32,15 +33,24 @@ pub fn get_systemd_dir() -> Result<PathBuf> {
 /// The executable path is quoted so a path containing spaces is passed as one argument,
 /// and `--yes` is required because a timer-launched unit has no terminal to prompt on.
 pub fn generate_service_unit(exe_path: &str) -> String {
+    let folder = Path::new(exe_path)
+        .parent()
+        .map(|dir| dir.to_string_lossy().into_owned())
+        .filter(|dir| !dir.is_empty())
+        .unwrap_or_else(|| "/".to_string());
+    // The `-` lets the unit start, and report the real problem, if the folder is gone.
     format!(
         r#"[Unit]
-Description=DevPrune Background Runner
+Description={description}
+Documentation={homepage}
 
 [Service]
 Type=oneshot
-ExecStart="{}" run --yes --daemon
+WorkingDirectory=-{folder}
+ExecStart="{exe_path}" run --yes --daemon
 "#,
-        exe_path
+        description = constants::SCHEDULER_DESCRIPTION,
+        homepage = constants::HOMEPAGE_URL,
     )
 }
 
@@ -56,6 +66,7 @@ pub fn generate_timer_unit(interval_days: u64) -> String {
     format!(
         r#"[Unit]
 Description=Run DevPrune every {interval_days} day(s)
+Documentation={homepage}
 
 [Timer]
 OnBootSec=15min
@@ -63,7 +74,8 @@ OnUnitActiveSec={interval_days}d
 
 [Install]
 WantedBy=timers.target
-"#
+"#,
+        homepage = constants::HOMEPAGE_URL,
     )
 }
 
@@ -115,6 +127,87 @@ pub fn install(interval_days: u64) -> Result<()> {
             String::from_utf8_lossy(&output.stderr)
         )
     }
+}
+
+/// The days between runs the timer asks for.
+fn parse_timer_days(unit: &str) -> Option<u64> {
+    unit.lines()
+        .find_map(|line| line.trim().strip_prefix("OnUnitActiveSec="))?
+        .strip_suffix('d')?
+        .parse()
+        .ok()
+}
+
+struct Update {
+    dir: PathBuf,
+    service: String,
+    timer: String,
+    changes: Vec<String>,
+}
+
+/// The unit files as they should read, when either one on disk differs anywhere.
+fn pending_update(interval_days: u64) -> Option<Update> {
+    let dir = get_systemd_dir().ok()?;
+    let current_service = fs::read_to_string(dir.join("dev-prune.service")).ok()?;
+    let current_timer = fs::read_to_string(dir.join("dev-prune.timer")).ok()?;
+    let registered = parse_exec_start(&current_service);
+    let program = managed_program().or_else(|| registered.clone())?;
+    let service = generate_service_unit(&program.to_string_lossy());
+    let timer = generate_timer_unit(interval_days);
+    if service == current_service && timer == current_timer {
+        return None;
+    }
+    let changes = definition_changes(
+        parse_timer_days(&current_timer),
+        interval_days,
+        registered.as_deref(),
+        &program,
+    );
+    Some(Update {
+        dir,
+        service,
+        timer,
+        changes,
+    })
+}
+
+/// Rewrite unit files that have drifted. Never creates them, and never enables a timer.
+pub fn apply_registration(interval_days: u64) -> Result<Vec<String>> {
+    let Some(update) = pending_update(interval_days) else {
+        return Ok(Vec::new());
+    };
+    fs::write(update.dir.join("dev-prune.service"), update.service)?;
+    fs::write(update.dir.join("dev-prune.timer"), update.timer)?;
+    // A reload and no restart: restarting a timer whose `OnBootSec=` has long passed
+    // fires it on the spot, and changing a setting must not start a prune.
+    let output = Command::new("systemctl")
+        .args(["--user", "daemon-reload"])
+        .output()
+        .context("Failed to execute systemctl daemon-reload")?;
+    if !output.status.success() {
+        anyhow::bail!(
+            "systemctl daemon-reload failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    Ok(update.changes)
+}
+
+pub fn registration_drift(interval_days: u64) -> Option<Drift> {
+    Some(Drift {
+        changes: pending_update(interval_days)?.changes,
+        refused: false,
+    })
+}
+
+pub fn describe_registration() -> Option<String> {
+    let dir = get_systemd_dir().ok()?;
+    let timer = fs::read_to_string(dir.join("dev-prune.timer")).ok()?;
+    Some(format!(
+        "every {} day(s), runs {}",
+        parse_timer_days(&timer)?,
+        registered_exe_path()?.display()
+    ))
 }
 
 /// Uninstalls the Linux systemd user timer.
@@ -258,6 +351,17 @@ mod tests {
         assert!(generate_timer_unit(7).contains("OnUnitActiveSec=7d"));
         // 0 would make systemd fire continuously — clamped to 1.
         assert!(generate_timer_unit(0).contains("OnUnitActiveSec=1d"));
+    }
+
+    #[test]
+    fn the_units_say_what_they_are_and_where_they_run() {
+        let service = generate_service_unit("/opt/dp/dev-prune");
+        assert!(service.contains(constants::SCHEDULER_DESCRIPTION));
+        assert!(service.contains("WorkingDirectory=-/opt/dp\n"));
+        assert!(service.contains(constants::HOMEPAGE_URL));
+        let timer = generate_timer_unit(3);
+        assert!(timer.contains(constants::HOMEPAGE_URL));
+        assert_eq!(parse_timer_days(&timer), Some(3));
     }
 
     #[test]

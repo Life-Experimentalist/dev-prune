@@ -60,6 +60,8 @@ enum Repair {
     UnlinkMissing,
     /// Registered repositories whose `.devprune.json` cannot be parsed.
     RepoConfigs,
+    /// Registered repositories Git refuses to open because of their owner on disk.
+    GitOwnership,
 }
 
 /// Tally of everything the report flagged, so the verdict is derived from the same
@@ -82,18 +84,18 @@ struct Findings {
 impl Findings {
     /// A check that passed.
     fn ok(&mut self, label: &str, detail: &str) {
-        println!("  {label:<22} {} {detail}", "✓".green());
+        output::clear_of_waiting_line(|| println!("  {label:<22} {} {detail}", "✓".green()));
     }
 
     /// Something to be aware of that is not stopping anything working.
     fn warn(&mut self, label: &str, detail: &str) {
-        println!("  {label:<22} {} {detail}", "!".yellow());
+        output::clear_of_waiting_line(|| println!("  {label:<22} {} {detail}", "!".yellow()));
         self.warnings.push(format!("{label}: {detail}"));
     }
 
     /// Something that is actually broken.
     fn problem(&mut self, label: &str, detail: &str) {
-        println!("  {label:<22} {} {detail}", "✗".red());
+        output::clear_of_waiting_line(|| println!("  {label:<22} {} {detail}", "✗".red()));
         self.problems.push(format!("{label}: {detail}"));
     }
 
@@ -122,12 +124,14 @@ impl Findings {
 
     /// A fact with no verdict attached.
     fn note(&self, label: &str, detail: &str) {
-        println!("  {label:<22}   {detail}");
+        output::clear_of_waiting_line(|| println!("  {label:<22}   {detail}"));
     }
 
     fn section(&self, title: &str) {
-        println!();
-        println!("{}", title.bold());
+        output::clear_of_waiting_line(|| {
+            println!();
+            println!("{}", title.bold());
+        });
     }
 }
 
@@ -208,16 +212,39 @@ fn check_installation(fix: bool) -> Result<()> {
     output::print_header("dev-prune doctor");
     let mut f = Findings::default();
 
+    // One waiting line for the whole report, renamed as each check starts. Asking the OS
+    // scheduler and probing every package manager each take seconds on a busy machine,
+    // and the findings print as they land, so without this the report stops mid-page
+    // with nothing to say whether it is still working. The findings print through
+    // `clear_of_waiting_line`, so they land above the line instead of through it.
+    let waiting = output::Waiting::start(true, "Checking the dev-prune binary");
     check_binary(&mut f);
+    waiting.say("Checking how devp was installed");
     check_install_channel(&mut f);
+    waiting.say("Looking for other copies of devp");
     check_other_copies(&mut f);
+    waiting.say("Reading the configuration");
     let registry = check_configuration(&mut f);
     check_registry_writer(&mut f);
+    waiting.say("Asking the scheduler and Git for their hooks");
     check_integrations(&mut f, registry.as_ref());
-    check_package_managers(&mut f, registry.as_ref());
-    check_registry_health(&mut f, registry.as_ref());
+    // One scan for the two sections that need it. It sizes every registered repository,
+    // which is by far the slowest part of this command. It draws its own progress bar,
+    // and two live lines cannot share the terminal, so the waiting line steps aside.
+    drop(waiting);
+    let scan = registry
+        .as_ref()
+        .filter(|r| r.repo_count() > 0)
+        .map(scan_registry)
+        .unwrap_or_default();
+    let waiting = output::Waiting::start(true, "Asking each package manager for its version");
+    check_package_managers(&mut f, registry.as_ref(), &scan);
+    waiting.say("Checking the registry");
+    check_registry_health(&mut f, registry.as_ref(), &scan);
+    waiting.say("Checking for a newer release");
     check_release_state(&mut f, registry.as_ref());
     check_cache_limit(&mut f, registry.as_ref());
+    drop(waiting);
 
     if fix && !f.fixes.is_empty() {
         return apply_repairs(&f, registry.as_ref());
@@ -295,6 +322,7 @@ fn apply_repairs(f: &Findings, registry: Option<&Registry>) -> Result<()> {
                 }
                 continue;
             }
+            Repair::GitOwnership => ("Git ownership", "run `devp trust --fix-ownership` yourself"),
             Repair::RepoConfigs => {
                 match heal_repo_configs() {
                     Ok(healed) => {
@@ -322,7 +350,11 @@ fn apply_repairs(f: &Findings, registry: Option<&Registry>) -> Result<()> {
         if installs_off
             && matches!(
                 repair,
-                Repair::Twin | Repair::Hooks | Repair::Scheduler | Repair::WindowlessTwin
+                Repair::Twin
+                    | Repair::Hooks
+                    | Repair::Scheduler
+                    | Repair::WindowlessTwin
+                    | Repair::GitOwnership
             )
         {
             skipped(
@@ -337,10 +369,14 @@ fn apply_repairs(f: &Findings, registry: Option<&Registry>) -> Result<()> {
         }
         let outcome = match repair {
             Repair::Twin => setup::ensure_alias(),
+            // The agent's own skills directory is outside the config directory, so with
+            // installs off only the export is repaired.
+            Repair::SkillFile if installs_off => setup::ensure_skill_file(),
             Repair::SkillFile => setup::ensure_skill_copies(),
             Repair::Hooks => setup::ensure_hooks(chain),
             Repair::Scheduler => setup::ensure_daemon(interval),
             Repair::WindowlessTwin => crate::commands::update::repair_windowless_twins(),
+            Repair::GitOwnership => repair_git_ownership(registry),
             Repair::UnlinkMissing | Repair::RepoConfigs => unreachable!("handled above"),
         };
         match outcome {
@@ -1023,7 +1059,18 @@ fn check_integrations(f: &mut Findings, registry: Option<&Registry>) {
     }
 
     match daemon::daemon_status() {
-        Ok(daemon::DaemonStatus::Installed) => check_scheduler_target(f),
+        Ok(daemon::DaemonStatus::Installed) => {
+            // A task pointing at a deleted binary is re-registered whole, so listing
+            // what else differs about it would only repeat the fix.
+            if !check_scheduler_target(f) {
+                check_scheduler_definition(
+                    f,
+                    registry.map_or(constants::DEFAULT_CHECK_INTERVAL_DAYS, |r| {
+                        r.settings.check_interval_days
+                    }),
+                );
+            }
+        }
         Ok(daemon::DaemonStatus::NotInstalled) => f.warn(
             "Scheduler",
             "not installed — nothing prunes on its own. `devp daemon install` adds it.",
@@ -1031,6 +1078,8 @@ fn check_integrations(f: &mut Findings, registry: Option<&Registry>) {
         Ok(daemon::DaemonStatus::Unknown(why)) => f.warn("Scheduler", &why),
         Err(e) => f.warn("Scheduler", &format!("state unknown ({e})")),
     }
+
+    check_last_scheduled_pass(f);
 
     if let Some(r) = registry {
         f.note(
@@ -1102,15 +1151,94 @@ fn report_integration_target(
     false
 }
 
-fn check_scheduler_target(f: &mut Findings) {
-    if report_integration_target(
+/// What the last scheduled pass did. A warning at most: the pass is history, and a
+/// repository it could not prune is not a broken installation.
+fn check_last_scheduled_pass(f: &mut Findings) {
+    let Some(report) = crate::scheduler_log::last_pass() else {
+        f.note("Last scheduled pass", "none recorded yet");
+        return;
+    };
+    if report.needs_attention() {
+        f.warn("Last scheduled pass", &report.headline());
+    } else {
+        f.ok("Last scheduled pass", &report.headline());
+    }
+    for line in report.failure_lines(constants::FAILURES_LISTED) {
+        f.note("", &line);
+    }
+    if let Ok(path) = crate::scheduler_log::log_path()
+        && path.exists()
+    {
+        f.note("Scheduler log", &output::clean_path(&path));
+    }
+}
+
+/// Why the last scheduled pass did or did not prune this repository.
+fn check_repo_last_pass(f: &mut Findings, key: &Path) {
+    let Some(report) = crate::scheduler_log::last_pass() else {
+        f.note("Last scheduled pass", "none recorded yet");
+        return;
+    };
+    let when = report
+        .started_at
+        .with_timezone(&chrono::Local)
+        .format("%Y-%m-%d %H:%M");
+    let mut said_anything = false;
+    for row in report.about(key) {
+        said_anything = true;
+        let line = format!(
+            "{when}: {}{}. {}",
+            row.outcome.label(),
+            row.directory
+                .as_deref()
+                .map(|d| format!(" [{d}]"))
+                .unwrap_or_default(),
+            row.reason.replace('\n', "\n      ")
+        );
+        if row.outcome == crate::scheduler_log::Outcome::Failed {
+            f.warn("Last scheduled pass", &line);
+        } else {
+            f.note("Last scheduled pass", &line);
+        }
+    }
+    if !said_anything {
+        f.note("Last scheduled pass", &report.headline());
+        f.note("", "that pass recorded nothing about this repository");
+    }
+}
+
+fn check_scheduler_target(f: &mut Findings) -> bool {
+    let dead = report_integration_target(
         f,
         "Scheduler",
         "installed",
         daemon::registered_exe_path(),
         "Re-register it with `devp daemon install`.",
-    ) {
+    );
+    if dead {
         f.fixable_problem(Repair::Scheduler);
+    }
+    dead
+}
+
+/// Whether the registered entry still says what this release and these settings would
+/// register. An entry that fires on the old interval looks perfectly healthy otherwise.
+fn check_scheduler_definition(f: &mut Findings, interval_days: u64) {
+    let Some(drift) = daemon::registration_drift(interval_days) else {
+        return;
+    };
+    let changes = drift.changes.join("; ");
+    if drift.refused {
+        f.warn(
+            "Scheduler settings",
+            &format!(
+                "out of date, and the scheduler refused the last update ({changes}). \
+                 `devp daemon install` registers it again."
+            ),
+        );
+    } else {
+        f.warn("Scheduler settings", &format!("out of date ({changes})"));
+        f.fixable(Repair::Scheduler);
     }
 }
 
@@ -1126,13 +1254,29 @@ fn check_hook_target(f: &mut Findings, installed: &str) {
     }
 }
 
+/// Every registered repository's status, with a progress bar while it is gathered.
+fn scan_registry(registry: &Registry) -> Vec<engine::RepoStatusEntry> {
+    let active = registry
+        .repositories
+        .len()
+        .saturating_sub(registry.inactive_repos().len());
+    let bar = output::create_progress_bar("Scanning repositories", active as u64);
+    let scanned = crate::commands::status::scan_with_progress(registry, Some(&bar));
+    bar.finish_and_clear();
+    scanned
+}
+
 /// Check the package-manager binaries the registered repositories actually need.
 ///
 /// Every adapter, not just the needed ones, would report `bun: not found` on a machine
 /// with no JavaScript on it at all — a warning about a tool the user has deliberately not
 /// installed. So the list comes from what is registered, and only falls back to all eight
 /// when nothing is registered yet and there is nothing else to go on.
-fn check_package_managers(f: &mut Findings, registry: Option<&Registry>) {
+fn check_package_managers(
+    f: &mut Findings,
+    registry: Option<&Registry>,
+    entries: &[engine::RepoStatusEntry],
+) {
     f.section("Package managers");
 
     // `required` distinguishes a manager some registered repository actually depends on
@@ -1140,9 +1284,9 @@ fn check_package_managers(f: &mut Findings, registry: Option<&Registry>) {
     // with no Go project on it is noise the user cannot act on and would not want to.
     let (needed, required): (Vec<String>, bool) = match registry {
         Some(r) if r.repo_count() > 0 => {
-            let mut names: Vec<String> = engine::get_full_status(r)
-                .into_iter()
-                .flat_map(|e| e.adapters)
+            let mut names: Vec<String> = entries
+                .iter()
+                .flat_map(|e| e.adapters.iter().cloned())
                 .collect();
             names.sort();
             names.dedup();
@@ -1195,7 +1339,11 @@ fn check_package_managers(f: &mut Findings, registry: Option<&Registry>) {
     }
 }
 
-fn check_registry_health(f: &mut Findings, registry: Option<&Registry>) {
+fn check_registry_health(
+    f: &mut Findings,
+    registry: Option<&Registry>,
+    entries: &[engine::RepoStatusEntry],
+) {
     f.section("Registered repositories");
 
     let Some(registry) = registry else { return };
@@ -1204,7 +1352,6 @@ fn check_registry_health(f: &mut Findings, registry: Option<&Registry>) {
         return;
     }
 
-    let entries = engine::get_full_status(registry);
     // A note, never a warning: an unplugged backup drive is an ordinary state and
     // `devp doctor` exits 0 for it. Nothing to fix either, since the entries return to
     // normal when the drive does.
@@ -1285,7 +1432,7 @@ fn check_registry_health(f: &mut Findings, registry: Option<&Registry>) {
 
     // An unreadable `.devprune.json` *is* breakage: the file that cannot be read may be
     // the one saying `"ignore": true`, so the repository is skipped until it is fixed.
-    for entry in &entries {
+    for entry in entries {
         if let SkipReason::ConfigError(e) = &entry.reason {
             f.problem(
                 "Unreadable config",
@@ -1293,6 +1440,43 @@ fn check_registry_health(f: &mut Findings, registry: Option<&Registry>) {
             );
             f.fixable_problem(Repair::RepoConfigs);
         }
+    }
+
+    // A warning: the repositories are fine and nothing is deleted from them. It is the
+    // usual state after a reset or a move to a new machine, and invisible until said.
+    let refused = crate::commands::trust::repositories_git_refuses(registry);
+    if !refused.is_empty() {
+        f.warn(
+            "Git ownership",
+            &format!(
+                "{}. `{}` lists them and asks",
+                crate::commands::trust::refusal_headline(refused.len()),
+                constants::FIX_OWNERSHIP_COMMAND
+            ),
+        );
+        f.fixable(Repair::GitOwnership);
+    }
+}
+
+/// `--fix` is not the consent this one needs: it widens what every Git tool on the machine
+/// opens, so it shows the list and asks, and without somebody to ask it only says how.
+fn repair_git_ownership(registry: Option<&Registry>) -> setup::Outcome {
+    use crate::commands::trust::{self, Offer};
+    let Some(registry) = registry else {
+        return setup::Outcome::Skipped("the registry could not be read".to_string());
+    };
+    let refused = trust::repositories_git_refuses(registry);
+    if refused.is_empty() {
+        return setup::Outcome::AlreadyPresent;
+    }
+    match trust::offer_ownership_fix(registry, &refused, trust::Invocation::default()) {
+        Offer::NotAsked => setup::Outcome::Skipped(format!(
+            "needs your answer, run `{}`",
+            constants::FIX_OWNERSHIP_COMMAND
+        )),
+        Offer::Declined => setup::Outcome::Skipped("left as it was".to_string()),
+        Offer::Written { failed: 0 } => setup::Outcome::Installed,
+        Offer::Written { failed } => setup::Outcome::Failed(format!("{failed} could not be added")),
     }
 }
 
@@ -1340,12 +1524,28 @@ fn check_cache_limit(f: &mut Findings, registry: Option<&Registry>) {
     } else {
         "`devp config set cache_auto_trim true` lets the scheduled pass empty it".to_string()
     };
+    let caps = &registry.settings.cache_max_gb;
+    let uncapped: Vec<&str> = over
+        .iter()
+        .map(|&(manager, _, _)| manager)
+        .filter(|manager| !crate::commands::caches::is_capped(caps, manager))
+        .collect();
     for (manager, kind, bytes) in over {
         f.note(
             &format!("{manager} {kind}"),
             &format!(
                 "{} is over your {limit} GiB limit; {advice}",
                 output::format_bytes(bytes)
+            ),
+        );
+    }
+    if registry.settings.recommendations && !uncapped.is_empty() {
+        f.note(
+            "cache_max_gb",
+            &format!(
+                "no cap covers {}; `{}` marks it in `devp caches` once it is over",
+                uncapped.join(", "),
+                crate::commands::caches::cap_command(caps, &uncapped)
             ),
         );
     }
@@ -1457,6 +1657,7 @@ fn check_repository(path_str: &str) -> Result<()> {
     let registry = Registry::load().unwrap_or_default();
 
     let ctx = check_repo_basics(&mut f, &path, &registry);
+    check_agent_rules(&mut f, &path);
     let projects = check_repo_projects(&mut f, &path, &ctx);
     let headline = repo_verdict(&ctx, &projects);
 
@@ -1465,6 +1666,27 @@ fn check_repository(path_str: &str) -> Result<()> {
         &format!("{} is in good shape.", output::clean_path(&ctx.path)),
         Some(&headline),
     )
+}
+
+/// Report editor rules files in this repository that an older devp wrote.
+///
+/// Only reports. A rules file is committed with the repository and shared with the team,
+/// so it is rewritten when someone types the command, never by a background pass. Says
+/// nothing when there are none, since most repositories have no rules file at all.
+fn check_agent_rules(f: &mut Findings, repo: &Path) {
+    let stale = super::skill::stale_rules(repo);
+    if stale.is_empty() {
+        return;
+    }
+    f.section("Agent rules");
+    for (label, file, flag) in stale {
+        f.warn(
+            label,
+            &format!(
+                "`{file}` is from an older dev-prune. Refresh it with `devp skill --agent {flag}`"
+            ),
+        );
+    }
 }
 
 /// Everything about the repository that is decided before any project is looked at.
@@ -1524,6 +1746,9 @@ fn check_repo_basics(f: &mut Findings, path: &Path, registry: &Registry) -> Repo
     }
     if let Some(at) = entry.and_then(|e| e.last_pruned_at) {
         f.note("Last pruned", &at.format("%Y-%m-%d %H:%M UTC").to_string());
+    }
+    if entry.is_some() {
+        check_repo_last_pass(f, &key);
     }
 
     // Read exactly the way the prune pass reads it, refusal to guess included.

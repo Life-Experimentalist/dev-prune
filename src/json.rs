@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use crate::config::{Registry, Settings};
 use crate::constants;
 use crate::engine::{PruneResult, PruneStatus, RepoStatusEntry, SkipReason};
+use crate::inspect::{self, RepoDetail};
 use crate::output::clean_path;
 
 /// Current output schema version. See the module docs before changing it.
@@ -172,7 +173,7 @@ pub fn run_document(results: &[PruneResult], dry_run: bool) -> Value {
         })
         .count();
 
-    json!({
+    let mut doc = json!({
         "schema": SCHEMA_VERSION,
         "version": constants::VERSION,
         "command": "run",
@@ -184,7 +185,19 @@ pub fn run_document(results: &[PruneResult], dry_run: bool) -> Value {
             "directories_pruned": directories_pruned,
             "errors": errors,
         },
-    })
+    });
+
+    // Additive, and only when there is something to ask about: the paths an agent shows
+    // the user before running the command, which writes their global Git config.
+    let refused = crate::commands::trust::refused_in(results);
+    if !refused.is_empty() {
+        doc["git_ownership"] = json!({
+            "paths": refused.iter().map(clean_path).collect::<Vec<_>>(),
+            "fix_command": constants::FIX_OWNERSHIP_YES_COMMAND,
+            "needs_consent": true,
+        });
+    }
+    doc
 }
 
 /// Add the dry run's `recommendations` key: opt-in adapters detected but switched off.
@@ -272,6 +285,7 @@ fn reason_tag(reason: &SkipReason) -> &'static str {
         SkipReason::NoBloat => "no_bloat",
         SkipReason::PathMissing => "path_missing",
         SkipReason::ConfigError(_) => "config_error",
+        SkipReason::UntrustedOwner => "untrusted_owner",
     }
 }
 
@@ -289,7 +303,7 @@ fn settings_value(settings: &Settings) -> Value {
     })
 }
 
-fn repo_value(registry: &Registry, entry: &RepoStatusEntry) -> Value {
+fn repo_value(registry: &Registry, entry: &RepoStatusEntry, detail: Option<&RepoDetail>) -> Value {
     let mut obj = json!({
         "path": clean_path(&entry.path),
         "state": reason_tag(&entry.reason),
@@ -322,6 +336,7 @@ fn repo_value(registry: &Registry, entry: &RepoStatusEntry) -> Value {
             "bytes": t.size_bytes,
         })).collect::<Vec<_>>(),
     });
+    add_inspector_values(&mut obj, entry, detail);
 
     // Present only on `config_error`, and absent rather than null everywhere else — the
     // same rule `result_value` follows for `message`, so one parser handles both
@@ -331,6 +346,34 @@ fn repo_value(registry: &Registry, entry: &RepoStatusEntry) -> Value {
         obj["error"] = json!(e);
     }
     obj
+}
+
+/// Everything the dashboard's inspector shows about a repository beyond the keys above,
+/// so an agent can answer the same questions a person can. Every key is always present:
+/// null or empty where there is nothing to say.
+fn add_inspector_values(obj: &mut Value, entry: &RepoStatusEntry, detail: Option<&RepoDetail>) {
+    obj["why_not_candidate"] = json!(inspect::why_not_a_candidate(entry));
+    obj["restore_command"] = json!(inspect::restore_command(entry));
+    obj["identity"] = json!(entry.entry.identity);
+    obj["volume"] = json!(entry.entry.volume_id.as_ref().map(|id| json!({
+        "id": id,
+        "label": entry.entry.volume_label,
+    })));
+    obj["missing_since"] = json!(entry.entry.missing_since.map(|t| t.to_rfc3339()));
+    obj["lockfiles"] = detail
+        .map(|d| d.lockfiles.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .map(|(adapter, files)| json!({ "adapter": adapter, "files": files }))
+        .collect();
+    // Oldest week first. Null when git would not read the history.
+    obj["commits_per_week"] = json!(detail.and_then(|d| d.weekly_commits.as_ref()));
+    obj["largest"] = detail
+        .map(|d| d.largest.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .map(|(name, bytes)| json!({ "name": name, "bytes": bytes }))
+        .collect();
 }
 
 /// The document emitted by `devp status --json`.
@@ -356,6 +399,7 @@ pub fn status_document(
         .filter(|r| matches!(r.reason, SkipReason::Candidate))
         .count();
     let listed = crate::engine::take_top(repos, top);
+    let details = inspect::details(&listed);
 
     // Over every repository, like the rest of `totals`, and not over the trimmed list.
     let mut by_adapter: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
@@ -392,7 +436,11 @@ pub fn status_document(
                 "samples": registry.restore_rates.values().map(|r| r.samples as u64).sum::<u64>(),
             })),
         },
-        "repositories": listed.iter().map(|r| repo_value(registry, r)).collect::<Vec<_>>(),
+        "repositories": listed
+            .iter()
+            .zip(&details)
+            .map(|(r, d)| repo_value(registry, r, d.as_ref()))
+            .collect::<Vec<_>>(),
         "inactive": inactive.by_drive().into_iter().flat_map(|(drive, paths)| {
             paths.into_iter().map(move |path| json!({
                 "path": clean_path(&path),
@@ -407,6 +455,20 @@ pub fn status_document(
         doc["top"] = json!(n);
     }
     doc
+}
+
+/// Add what the last scheduled pass did to the status document.
+///
+/// Absent until a scheduled pass has been recorded, the same rule `top` follows.
+pub fn attach_last_scheduled_pass(doc: &mut Value, report: &crate::scheduler_log::PassReport) {
+    let mut value = serde_json::to_value(report).unwrap_or(Value::Null);
+    if let Some(rows) = value["repositories"].as_array_mut() {
+        for (row, repo) in rows.iter_mut().zip(&report.repositories) {
+            row["path"] = json!(clean_path(&repo.path));
+        }
+    }
+    value["devp_path"] = json!(clean_path(&report.devp_path));
+    doc["last_scheduled_pass"] = value;
 }
 
 /// The document emitted by `devp stats --json`.
@@ -1154,6 +1216,7 @@ mod tests {
             SkipReason::NoBloat,
             SkipReason::PathMissing,
             SkipReason::ConfigError("x".into()),
+            SkipReason::UntrustedOwner,
         ];
         let mut tags: Vec<&str> = all.iter().map(reason_tag).collect();
         let count = tags.len();
@@ -1181,12 +1244,13 @@ mod tests {
         let broken = repo_value(
             &registry,
             &entry(SkipReason::ConfigError("bad json".into())),
+            None,
         );
         assert_eq!(broken["state"], "config_error");
         assert_eq!(broken["error"], "bad json");
 
         // Absent, not null — the same shape rule `message` follows in the run document.
-        let healthy = repo_value(&registry, &entry(SkipReason::Candidate));
+        let healthy = repo_value(&registry, &entry(SkipReason::Candidate), None);
         assert!(healthy.get("error").is_none());
     }
 

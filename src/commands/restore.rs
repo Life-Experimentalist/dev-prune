@@ -65,7 +65,9 @@ fn restore_path(path_str: &str) -> Result<()> {
     }
 
     let timeout = crate::adapters::command_timeout(timeout_secs);
-    let results = engine::restore_project_to_depth(&path, global_depth, timeout)?;
+    let results = engine::restore_project_watched(&path, global_depth, timeout, |project| {
+        output::Waiting::start(true, format!("Reinstalling with {project}"))
+    })?;
 
     let mut failed = 0usize;
 
@@ -211,7 +213,11 @@ fn restore_last_run() -> Result<()> {
             continue;
         }
 
-        for outcome in engine::restore_deleted(repo_path, deleted, global_depth, timeout) {
+        let outcomes =
+            engine::restore_deleted_watched(repo_path, deleted, global_depth, timeout, |dir| {
+                output::Waiting::start(true, format!("Rebuilding {dir}"))
+            });
+        for outcome in outcomes {
             attempted += 1;
             match &outcome.result {
                 Ok(()) => {
