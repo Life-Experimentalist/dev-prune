@@ -1,6 +1,6 @@
 # The opt-in build adapters
 
-Eighteen of dev-prune's thirty-six adapters ship switched off. This guide explains why
+Nineteen of dev-prune's thirty-seven adapters ship switched off. This guide explains why
 they are a separate class, what each one claims once you turn it on, and how to turn
 them on, one at a time or from the full-screen picker.
 
@@ -38,7 +38,7 @@ excepting a repository already silences it for that repository alone.
 
 ---
 
-## The eighteen, and what each one claims
+## The nineteen, and what each one claims
 
 ### Compilers and build tools
 
@@ -57,6 +57,17 @@ excepting a repository already silences it for that repository alone.
 | `enable_vcpkg` | `vcpkg.json` manifest | `vcpkg_installed/` | `vcpkg install` |
 | `enable_cmake_build` | a tree holding a `CMakeCache.txt` that records a source directory inside this repository | that build tree | next `cmake --build` |
 | `enable_dotnet_build` | `obj/project.assets.json` recording this directory's own project file | `bin/` (only when it holds nothing but `Debug`/`Release` output), `obj/` | next `dotnet build` |
+| `enable_platformio` | a `platformio.ini` tracked in Git | `.pio/build/`, and `.pio/libdeps/` only when the `platformio.ini` declares `lib_deps` | `pio run` rebuilds the first, `pio run` or `pio pkg install` reinstalls the second |
+
+The PlatformIO entry is deliberately narrower than the directory it lives in. `.pio/` is
+not claimed as a whole, because it holds more than compiler output, and the legacy
+`.pioenvs/` and `.piolibdeps/` spellings are left alone. Only `.pio/build` and
+`.pio/libdeps` go, and only when `git ls-files` confirms that `platformio.ini` is
+tracked and that nothing is tracked under the claimed directories. PlatformIO has no
+lockfile, so a `lib_deps` entry without a pinned version can come back as a newer
+release than the one you deleted; pin the versions you care about. A relocated
+`build_dir` or `libdeps_dir` is not followed, and a library you edited by hand inside
+`.pio/libdeps` does not survive, so keep local libraries under `lib/`.
 
 The Mix entry is the group's clearest illustration of the download/recompile line: the
 always-on `mix` adapter claims the downloaded `deps/`, and the opt-in `mix_build`

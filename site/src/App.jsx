@@ -892,12 +892,34 @@ const ECOSYSTEMS = [
           </>
         ),
       },
+      {
+        name: "platformio",
+        detect: <code>platformio.ini</code>,
+        deletes: (
+          <>
+            <code>.pio/build</code>, and <code>.pio/libdeps</code> when{" "}
+            <code>lib_deps</code> is declared
+          </>
+        ),
+        verify: (
+          <>
+            <code>platformio.ini</code> tracked in Git, nothing tracked under
+            the claimed directories; the rest of <code>.pio</code> is never
+            touched
+          </>
+        ),
+        restore: (
+          <>
+            next <code>pio run</code> (libraries: <code>pio pkg install</code>)
+          </>
+        ),
+      },
     ],
     tieBreak: (
       <>
         <strong>Off until you switch them on.</strong> A build directory takes
         far longer to get back than a dependency directory — a full recompile,
-        not a download — so these seventeen, and Cargo above, ship disabled and
+        not a download — so these eighteen, and Cargo above, ship disabled and
         invisible. <code>devp config set enable_gradle true</code> /{" "}
         <code>enable_maven true</code> / <code>enable_swift true</code> /{" "}
         <code>enable_dart true</code> / <code>enable_mix_build true</code> /{" "}
@@ -906,8 +928,8 @@ const ECOSYSTEMS = [
         <code>enable_unity true</code> / <code>enable_unreal true</code> /{" "}
         <code>enable_defold true</code> / <code>enable_cocos true</code> /{" "}
         <code>enable_zig true</code> / <code>enable_stack true</code> /{" "}
-        <code>enable_cabal true</code> /{" "}
-        <code>enable_sbt true</code> turns them on, and their candidates wait
+        <code>enable_cabal true</code> / <code>enable_sbt true</code> /{" "}
+        <code>enable_platformio true</code> turns them on, and their candidates wait
         for <code>build_idle_days</code> (45 by default), applied as the{" "}
         <em>maximum</em> of it and <code>idle_days</code> — the build-tool gate
         can only ever make pruning later, never earlier. One adapter can be made
@@ -1382,7 +1404,7 @@ Notes you should rely on, not work around:
                 touched in a while and deletes what their package managers can
                 rebuild — <code>node_modules</code>, <code>.venv</code>,{" "}
                 <code>target</code>, <code>vendor</code> and the rest, across
-                thirty-six adapters from npm and pip to Composer, Bundler,
+                thirty-seven adapters from npm and pip to Composer, Bundler,
                 Mix, CocoaPods, Terraform and Python's <code>__pycache__</code>. Nothing is deleted until the
                 package manager itself confirms a lockfile can restore it.
                 Verification is not a flag you can turn off.
@@ -2108,7 +2130,7 @@ Notes you should rely on, not work around:
           <div className="container">
             <div className="section-header">
               <h2 className="section-title">
-                Thirty-six adapters.{" "}
+                Thirty-seven adapters.{" "}
                 <span className="gradient-text">
                   Any number per repository.
                 </span>
@@ -2157,8 +2179,8 @@ Notes you should rely on, not work around:
 
             <div className="info-card eco-contribute">
               <h3>
-                <Puzzle size={18} /> Thirty-seven would be better than
-                thirty-six
+                <Puzzle size={18} /> Thirty-eight would be better than
+                thirty-seven
               </h3>
               <p>
                 Adding a manager is deliberately small: implement one{" "}
@@ -3204,7 +3226,7 @@ Notes you should rely on, not work around:
                 the exclusion still wins and the declaration then never runs
                 — <code>devp doctor</code> says so rather than letting it pass
                 quietly. The
-                eighteen exceptions are opt-in and say so —{" "}
+                nineteen exceptions are opt-in and say so —{" "}
                 <code>devp config set enable_cargo true</code> (
                 <code>target/</code>), <code>enable_gradle</code> (
                 <code>build/</code>, <code>.gradle/</code>),{" "}
@@ -3231,9 +3253,12 @@ Notes you should rely on, not work around:
                 <code>enable_zig</code> (<code>.zig-cache/</code>+
                 <code>zig-cache/</code>+<code>zig-out/</code>),{" "}
                 <code>enable_stack</code> (<code>.stack-work/</code>),{" "}
-                <code>enable_cabal</code> (<code>dist-newstyle/</code>) and{" "}
+                <code>enable_cabal</code> (<code>dist-newstyle/</code>),{" "}
                 <code>enable_sbt</code> (<code>target/</code>+
-                <code>project/target/</code>) — whose
+                <code>project/target/</code>) and{" "}
+                <code>enable_platformio</code> (<code>.pio/build/</code>, and{" "}
+                <code>.pio/libdeps/</code> when <code>lib_deps</code> is
+                declared) — whose
                 claim is rebuild-from-source rather than
                 reinstall-from-lockfile, which is why they ship off and wait an
                 extra <code>build_idle_days</code> (45) before they touch

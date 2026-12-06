@@ -53,7 +53,8 @@ Open this for any config key, per-repository file, or declared directory.
 | `enable_stack` | `false` | Turn the opt-in Haskell Stack adapter on (`.stack-work/` beside a `stack.yaml` that names its `resolver:` or `snapshot:`; the pinned snapshot makes the rebuild reproducible) |
 | `enable_cabal` | `false` | Turn the opt-in Haskell Cabal adapter on (`dist-newstyle/` beside a `cabal.project` that declares its `packages`; a lone `*.cabal` file is never claimed) |
 | `enable_sbt` | `false` | Turn the opt-in sbt adapter on (`target/` and `project/target/` beside a `build.sbt` that carries a setting, or whose `project/build.properties` pins `sbt.version`) |
-| `build_idle_days` | `45` | Extra idle gate for the build-tool adapters (cargo, gradle, maven, swift, dart, mix_build, vcpkg, cmake_build, dotnet_build, godot, unity, unreal, defold, cocos, zig, stack, cabal, sbt); applied as `max(build_idle_days, idle_days)` |
+| `enable_platformio` | `false` | Turn the opt-in PlatformIO adapter on (`.pio/build/` beside a Git-tracked `platformio.ini`, plus `.pio/libdeps/` when it declares `lib_deps`; never `.pio/` as a whole) |
+| `build_idle_days` | `45` | Extra idle gate for the build-tool adapters (cargo, gradle, maven, swift, dart, mix_build, vcpkg, cmake_build, dotnet_build, godot, unity, unreal, defold, cocos, zig, stack, cabal, sbt, platformio); applied as `max(build_idle_days, idle_days)` |
 
 **Shared download caches**
 
