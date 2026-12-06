@@ -847,6 +847,17 @@ pub const DECLARED_ADAPTER_NAME: &str = "declared";
 /// `.devprune.json`; this list is only the part that applies to everybody.
 pub const PROTECTED_DIR_NAMES: &[&str] = &[".remember"];
 
+/// The environment variables a tool lookup reads, and the extension list Windows uses when
+/// `PATHEXT` is unset.
+pub const ENV_PATH: &str = "PATH";
+pub const ENV_PATHEXT: &str = "PATHEXT";
+pub const DEFAULT_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD";
+
+/// The Windows directory of app execution aliases, and the name prefix of the folder a
+/// real Store Python installs beside its alias. The alias alone is a placeholder.
+pub const WINDOWS_APPS_DIR: &str = "WindowsApps";
+pub const STORE_PYTHON_PACKAGE_PREFIX: &str = "pythonsoftwarefoundation.python";
+
 /// Public URL for the JSON Schema used by IDEs for .devprune.json IntelliSense.
 pub const JSON_SCHEMA_URL: &str = "https://devprune.vkrishna04.me/schemas/v1/devprune.schema.json";
 

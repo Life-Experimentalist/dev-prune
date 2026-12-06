@@ -149,9 +149,10 @@ pub(crate) fn is_store_stub(candidate: &Path) -> bool {
     let Some(parent) = candidate.parent() else {
         return false;
     };
-    let in_windows_apps = parent
-        .file_name()
-        .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("WindowsApps"));
+    let in_windows_apps = parent.file_name().is_some_and(|n| {
+        n.to_string_lossy()
+            .eq_ignore_ascii_case(crate::constants::WINDOWS_APPS_DIR)
+    });
     let is_python = candidate.file_stem().is_some_and(|stem| {
         let stem = stem.to_string_lossy();
         stem.eq_ignore_ascii_case("python") || stem.eq_ignore_ascii_case("python3")
@@ -164,7 +165,7 @@ pub(crate) fn is_store_stub(candidate: &Path) -> bool {
             e.file_name()
                 .to_string_lossy()
                 .to_ascii_lowercase()
-                .starts_with("pythonsoftwarefoundation.python")
+                .starts_with(crate::constants::STORE_PYTHON_PACKAGE_PREFIX)
         })
     });
     !has_package
@@ -201,11 +202,12 @@ pub(crate) fn find_tool(name: &str, dirs: &[PathBuf], exts: &[String]) -> bool {
 
 /// The directories on `PATH` and the extensions to try, as this process sees them.
 fn environment() -> (Vec<PathBuf>, Vec<String>) {
-    let dirs = std::env::var_os("PATH")
+    let dirs = std::env::var_os(crate::constants::ENV_PATH)
         .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();
     let exts = if cfg!(windows) {
-        let raw = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
+        let raw = std::env::var(crate::constants::ENV_PATHEXT)
+            .unwrap_or_else(|_| crate::constants::DEFAULT_PATHEXT.to_string());
         raw.split(';')
             .filter(|e| !e.is_empty())
             .map(str::to_ascii_lowercase)

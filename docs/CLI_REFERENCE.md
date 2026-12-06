@@ -1168,7 +1168,9 @@ silently when none is available.
       "adapter": "cargo",
       "setting": "enable_cargo",
       "command": "devp config set enable_cargo true",
-      "repositories": 3
+      "repositories": 3,
+      "tools_missing": [],       // what this ecosystem needs and PATH lacks, e.g. ["cargo"]
+      "install_hint": null      // one install command or link when something is missing, else null
     }
   ],
   // Only when `cache_auto_trim` is on, on a dry run and on a whole-registry pass.

@@ -178,13 +178,19 @@ pub(crate) fn is_protected(repo_path: &Path, dir: &Path, exclude: &[String]) -> 
     {
         return true;
     }
-    let candidate = parts.join("/");
-    exclude.iter().map(|raw| key(raw)).any(|excluded| {
-        !excluded.is_empty()
-            && (candidate == excluded
-                || candidate.starts_with(&format!("{excluded}/"))
-                || excluded.starts_with(&format!("{candidate}/")))
-    })
+    // Compared without regard to case: on Windows and macOS `Tools/Vendor` is `tools/vendor`,
+    // and a veto that misses on capitals deletes the directory it was written to keep. On
+    // Linux this only ever protects more, which is the safe side of a never-prune list.
+    let candidate = parts.join("/").to_lowercase();
+    exclude
+        .iter()
+        .map(|raw| key(raw).to_lowercase())
+        .any(|excluded| {
+            !excluded.is_empty()
+                && (candidate == excluded
+                    || candidate.starts_with(&format!("{excluded}/"))
+                    || excluded.starts_with(&format!("{candidate}/")))
+        })
 }
 
 /// The comparable spelling of a declared or excluded path.
@@ -672,6 +678,20 @@ mod tests {
         fs::create_dir_all(root.join("other")).unwrap();
         assert!(is_protected(root, &root.join("cache"), &[]));
         assert!(!is_protected(root, &root.join("other"), &[]));
+    }
+
+    #[test]
+    fn exclude_and_protected_names_ignore_case() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let exclude = vec!["Tools/Vendor".to_string()];
+        assert!(is_protected(root, &root.join("tools/vendor"), &exclude));
+        assert!(is_protected(
+            root,
+            &root.join("TOOLS/VENDOR/node_modules"),
+            &exclude
+        ));
+        assert!(is_protected(root, &root.join(".Remember/venv"), &[]));
     }
 
     #[test]
