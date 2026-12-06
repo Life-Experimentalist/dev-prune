@@ -1,7 +1,7 @@
 ---
 name: dev-prune
 description: Use when the disk is full or low ("no space left on device"), when node_modules, target, .venv, vendor or other dependency folders or package-manager caches are large or keep growing, when a build fails because a dependency folder is missing after a prune (use devp restore, never reinstall by hand), when Git reports "dubious ownership" after a reinstall or on a new machine, when the dev-prune scheduler is not pruning, or for any dev-prune or devp question. It frees space across 36 package managers and refuses to delete what a lockfile cannot rebuild.
-version: 1.24.0
+version: 1.25.0
 ---
 
 # dev-prune (`devp`)
