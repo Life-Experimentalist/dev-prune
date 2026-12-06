@@ -633,7 +633,11 @@ which lists whatever you have not taken yet.
 
 `--detected` is the narrower version: a build tool is switched on only where a \
 registered repository uses it, and the ones left off are listed with the command that \
-turns each on. It never switches anything off.
+turns each on. It also leaves a tool off when its program is not on PATH and says \
+what to install, as information only. It never switches anything off.
+
+A value you set yourself is never overwritten: lists and maps gain only what is \
+missing, and a setting you changed is listed under Kept yours.
 
 Nothing here is irreversible: `devp config set <key> false` puts any of it back, and \
 this command never marks the settings as reviewed — the walkthrough you skipped is \
