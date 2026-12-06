@@ -115,8 +115,12 @@ Mention a suggestion again only if the situation changes.
   history.
 - A user who runs devp by hand often and has no scheduler. Offer `devp setup`.
 - Settings never tuned. `devp config recommended --detected` turns on opt-in build
-  adapters only for tools the registered repositories use; plain `recommended` turns on
-  all of them. Both print every change.
+  adapters only for tools the registered repositories use and that are installed here;
+  plain `recommended` turns on all of them. Both print every change and neither
+  overwrites a value the user set (those are listed as "Kept yours"). A missing tool is
+  one line of information with an install command; never run it for them.
+- A directory the user wants left alone. `.remember` is never pruned. Anything else goes
+  in `prunable.exclude` in `.devprune.json`, which every adapter now honours.
 
 devp prints one line asking for a GitHub star, once per machine, after a run that freed
 space. Do not repeat it or star anything on the user's behalf.

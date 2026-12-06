@@ -488,7 +488,10 @@ other value turns them on.
   `devp config wizard` walks every setting and runs itself on the first install;
   `devp config recommended [--with-cautious] [--detected]` applies the recommended tier in
   one non-interactive command; `--detected` turns on only the build adapters whose tools
-  the registered repositories use and lists the rest as left off
+  the registered repositories use and that are installed here, and lists the rest as left
+  off, with an install command for a missing tool as information only. It never overwrites
+  a value you set ("Kept yours"); `run --dry-run --json` recommendations carry
+  `tools_missing` and `install_hint`
 - `devp setup [--status]` — install any missing integration; `--status` only reports
 - `devp skill [--agent <editor> | --detected] [--prompt <workspace|agent>] [--copy] [--rules-file <path>]`
   exports `SKILL.md` and its `references/` folder and installs them into a detected agent
@@ -956,7 +959,8 @@ and a shell builtin like `cd` is refused everywhere. These are pruned by the ord
 `declared`, so they obey `--dry-run`, `--min-size`, `--only` and the schedule. Unlike
 every other key the two files' lists add up rather than one winning.
 `"prunable": {"exclude": [...]}` names declared paths to leave alone on this machine,
-whoever declared them — the way to keep a directory the committed file calls rebuildable
+whoever declared them, and for every directory an adapter finds, per repository (`.remember`
+is always protected, with no entry), the way to keep a directory the committed file calls rebuildable
 without editing a file the whole team shares. Spelled the same way as a `path` (trailing
 slash, leading `./` and backslashes all match), honoured from whichever file names it
 because a veto only ever deletes less, and the entry it names is skipped entirely rather

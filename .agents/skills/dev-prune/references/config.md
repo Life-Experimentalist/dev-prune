@@ -139,6 +139,11 @@ only ever deletes less. The entry it names is skipped entirely: not pruned, and 
 reported. Write it into `.devprune.json`, never the shared file; the whole point is that
 one person's answer does not become everybody's.
 
+It is also the never-prune list for directories an adapter finds: a path named there,
+anything inside it and any directory holding it is left alone by every adapter, `status`
+and `doctor`. It is per repository. A directory named `.remember` is protected everywhere
+with no entry.
+
 Declaring and excluding one path in the **same** file is a typo, not a decision: the
 exclusion wins, so the declaration never runs. `devp doctor` reports it. Across the two
 files it is the intended use and stays silent.

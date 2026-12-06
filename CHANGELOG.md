@@ -5,6 +5,51 @@ All notable changes to `dev-prune` (`devp`) will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **`devp config recommended --detected` now checks that the tools are installed.** It used
+  to turn on a build adapter whenever one of your repositories used it, even on a machine
+  with no Gradle or no `uv`. Now an adapter whose tooling is missing stays off and is listed
+  under **Left off: the tool is not installed here**, with one line naming what is missing
+  and the install command for your system (`winget`, `brew` or `apt`, or the official link
+  where there is no package). It is information only: nothing is run for you, and a switch
+  you turned on yourself stays on. `devp doctor` and the first-run screen print the same
+  line, as a note and never as a warning. On Windows the lookup honours `PATHEXT`, and the
+  Microsoft Store placeholder in `WindowsApps` does not count as Python.
+- **`devp run --dry-run --json` says what is missing.** Each entry under `recommendations`
+  now carries `tools_missing` (an array, empty when everything is installed) and
+  `install_hint` (a string, or `null`), so an AI tool can offer the install step instead of
+  guessing.
+- **A directory called `.remember` is never pruned.** No adapter finds it, no declaration can
+  name it, and a directory with a `.remember` directly inside it is left whole, in every
+  repository, with no setting to switch on.
+
+### Changed
+
+- **`prunable.exclude` now covers every adapter, not only declared directories.** Add a path
+  to it in `.devprune.json` and no adapter will prune that path, anything inside it, or a
+  directory that holds it, in `devp run`, `devp status` and `devp doctor`. It is still per
+  repository. This is how you keep a directory of your own that an adapter would otherwise
+  find.
+
+### Fixed
+
+- **Accepting a recommendation no longer overwrites what you set.** In the configurator,
+  `devp config recommended`, `devp setup` and the first-run screen, a map or list setting
+  such as `cache_max_gb` keeps every entry you have and gains only the ones you lack. A
+  yes-or-no or a number is replaced only while it still holds its default; one you changed
+  is kept, shown as "kept yours" in the configurator and listed under **Kept yours** in the
+  command output, with the advised value beside it. A value you set back to the default by
+  hand cannot be told from one you never touched, so it is replaced.
+
+### For contributors
+
+- `src/adapters/tooling.rs` holds the one table of what each of the 36 adapters needs on
+  `PATH`. The lookup is a pure function over a list of directories and `PATHEXT`, so tests use
+  a temporary directory of stub executables instead of the real environment.
+
 ## [1.25.0] - 2026-12-06
 
 ### Added

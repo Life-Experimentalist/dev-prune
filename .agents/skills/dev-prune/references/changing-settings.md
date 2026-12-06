@@ -29,7 +29,11 @@ the rest in one keystroke. Nothing is written until that final `Enter`, and
 
 **`devp config recommended` is safe for you to run** when the user has asked for the
 recommended setup. It is one-shot, prints every change, needs no terminal, and does not
-mark the declaration as seen, the walkthrough still opens for them later. It turns on
+mark the declaration as seen, the walkthrough still opens for them later. It never
+overwrites a value the user set: maps and lists gain only what is missing, and a yes-or-no
+or number they changed is listed as "Kept yours". `--detected` also leaves off an adapter
+whose tool is not on `PATH` and prints the install command as a line of information
+(`tools_missing` and `install_hint` in `run --dry-run --json`); do not run it for them. It turns on
 `enable_cargo`, `enable_gradle`, `enable_maven`, `enable_swift`, `enable_dart`,
 `enable_mix_build`, `enable_vcpkg`, `enable_cmake_build`, `enable_dotnet_build`, `enable_godot`, `enable_unity`, `enable_unreal`, `enable_defold`, `enable_cocos`, `enable_zig`, `enable_stack`, `enable_cabal` and `enable_sbt`, all of which make build
 trees deletable, and sets `cache_max_gb` to `default=10`, a reporting ceiling that

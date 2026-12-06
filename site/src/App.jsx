@@ -2585,7 +2585,10 @@ Notes you should rely on, not work around:
                       <code>devp config recommended</code> applies the
                       recommended ones in one command;{" "}
                       <code>--detected</code> limits the build adapters to
-                      tools your registered repositories use
+                      tools your registered repositories use and that are
+                      installed here, with an install command for a missing
+                      one as information only. It never overwrites a value
+                      you set
                     </td>
                   </tr>
                   <tr>
@@ -3192,8 +3195,10 @@ Notes you should rely on, not work around:
                 <code>rebuild</code> command that puts it back, which dev-prune
                 checks is installed before it deletes. That file is committed,
                 so <code>prunable.exclude</code> is the other half: it takes a
-                declared path back out on the one machine that is keeping it,
-                without editing a file the whole team shares. Across the two
+                declared path, or any directory an adapter finds, back out on
+                the one machine that is keeping it, without editing a file the
+                whole team shares. A directory called <code>.remember</code> is
+                never pruned and needs no entry. Across the two
                 files that is the whole point; naming one path in both lists of
                 the <em>same</em> file is a typo rather than a decision, because
                 the exclusion still wins and the declaration then never runs
