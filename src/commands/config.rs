@@ -386,6 +386,16 @@ const RECOMMENDED: &[Recommendation] = &[
         taken: None,
     },
     Recommendation {
+        key: "enable_nx_turbo",
+        label: "Nx and Turborepo task caches",
+        why: "`.nx/cache`, `.nx/workspace-data` and `.turbo/cache` beside a tracked \
+              `nx.json` or `turbo.json` are task caches that the next `nx` or \
+              `turbo run` recomputes; the first run afterwards is slower.",
+        value: "true",
+        cautious: false,
+        taken: None,
+    },
+    Recommendation {
         key: "cache_max_gb",
         label: "Cache size ceilings",
         why: "Every other suggestion here is about one project's folders. This one is about the \
@@ -949,6 +959,20 @@ const SETTINGS: &[Setting] = &[
         get: |s| s.enable_sbt.to_string(),
         set: |s, v| {
             s.enable_sbt = parse_bool("enable_sbt", v)?;
+            Ok(())
+        },
+    },
+    Setting {
+        key: "enable_nx_turbo",
+        category: Category::BuildTrees,
+        since: "1.25.0",
+        kind: Kind::Toggle,
+        help: "Turn on the opt-in Nx and Turborepo adapter (.nx/cache, .nx/workspace-data and .turbo/cache come back by re-running the tasks).",
+        plain: "Clean the Nx and Turborepo task caches too. The next `nx` or `turbo run` \
+                recomputes whatever they used to answer, so the first run afterwards is slower.",
+        get: |s| s.enable_nx_turbo.to_string(),
+        set: |s, v| {
+            s.enable_nx_turbo = parse_bool("enable_nx_turbo", v)?;
             Ok(())
         },
     },

@@ -193,6 +193,11 @@ pub struct Settings {
     /// `sbt compile`. See [`crate::adapters::sbt`].
     #[serde(default)]
     pub enable_sbt: bool,
+    /// Whether the opt-in Nx and Turborepo adapter is active. Off by default:
+    /// `.nx/cache`, `.nx/workspace-data` and `.turbo/cache` hold task outputs, and they
+    /// come back by running every cached task again. See [`crate::adapters::nx_turbo`].
+    #[serde(default)]
+    pub enable_nx_turbo: bool,
     /// Idle days required before *build-tree* directories — everything the opt-in
     /// adapters claim — are pruned.
     ///
@@ -450,6 +455,7 @@ impl Default for Settings {
             enable_stack: false,
             enable_cabal: false,
             enable_sbt: false,
+            enable_nx_turbo: false,
             build_idle_days: constants::DEFAULT_BUILD_IDLE_DAYS,
             auto_update: constants::DEFAULT_AUTO_UPDATE,
             version_lock: constants::DEFAULT_VERSION_LOCK,
