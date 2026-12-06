@@ -7,16 +7,19 @@
 // repositories before executing a prune pass.
 
 use std::io;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    self, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use ratatui::prelude::*;
 use ratatui::widgets::*;
 
 use crate::engine::PruneResult;
 use crate::output;
 use crate::tui::Tui;
+use crate::tui::mouse::{self, ClickTracker};
 
 /// Candidate item for the selection list.
 #[derive(Debug, Clone)]
@@ -45,7 +48,7 @@ pub fn select_candidates_tui(candidates: &[PruneResult]) -> Result<Vec<PruneResu
 
     // The guard owns raw mode, the alternate screen and the panic hook, and puts all
     // three back on every exit path — including the `?` below.
-    let mut tui = Tui::new()?;
+    let mut tui = Tui::new_with_mouse()?;
     tui.drain_stale_input(Duration::from_millis(300));
 
     let confirmed = run_selection_loop(&mut tui.terminal, &mut items, &mut list_state)?;
@@ -67,13 +70,25 @@ fn run_selection_loop(
     items: &mut [SelectableCandidate],
     list_state: &mut ListState,
 ) -> Result<bool> {
+    // The list's rectangle as last drawn, which is what a click is tested against.
+    let mut list_area = Rect::default();
+    let mut clicks = ClickTracker::default();
     loop {
         terminal.draw(|frame| {
-            render_ui(frame, items, list_state);
+            list_area = render_ui(frame, items, list_state);
         })?;
 
         if event::poll(Duration::from_millis(100))?
-            && let Event::Key(key) = event::read()?
+            && let Some(key) = crate::tui::read_key(|ev| {
+                handle_mouse(
+                    ev,
+                    list_area,
+                    items,
+                    list_state,
+                    &mut clicks,
+                    Instant::now(),
+                )
+            })?
         {
             // Ignore KeyRelease events (common on Windows console)
             if key.kind == KeyEventKind::Release {
@@ -149,7 +164,50 @@ fn run_selection_loop(
     }
 }
 
-fn render_ui(frame: &mut Frame, items: &[SelectableCandidate], list_state: &mut ListState) {
+/// React to one mouse event over the candidate list.
+///
+/// A left click moves the cursor to the row; a second click on the same row inside the
+/// double-click window toggles its mark, the mouse form of Space. The wheel moves the
+/// cursor three rows and stops at the ends. `now` is a parameter so tests need no sleep.
+fn handle_mouse(
+    ev: MouseEvent,
+    list_area: Rect,
+    items: &mut [SelectableCandidate],
+    list_state: &mut ListState,
+    clicks: &mut ClickTracker,
+    now: Instant,
+) {
+    match ev.kind {
+        MouseEventKind::Down(MouseButton::Left) => {
+            // The border, the footer and the gap below the last row all come back as
+            // `None` and are ignored.
+            let Some(i) = mouse::row_at(
+                list_area,
+                0,
+                list_state.offset(),
+                items.len(),
+                ev.column,
+                ev.row,
+            ) else {
+                return;
+            };
+            list_state.select(Some(i));
+            if clicks.click(i, now) {
+                items[i].selected = !items[i].selected;
+            }
+        }
+        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+            if mouse::contains(list_area, ev.column, ev.row) =>
+        {
+            let up = matches!(ev.kind, MouseEventKind::ScrollUp);
+            list_state.select(mouse::wheel_step(list_state.selected(), up, items.len()));
+        }
+        _ => {}
+    }
+}
+
+/// Draws the picker and returns the list's rectangle for hit-testing.
+fn render_ui(frame: &mut Frame, items: &[SelectableCandidate], list_state: &mut ListState) -> Rect {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -262,6 +320,7 @@ fn render_ui(frame: &mut Frame, items: &[SelectableCandidate], list_state: &mut 
         .highlight_symbol("▶ ");
 
     frame.render_stateful_widget(list, chunks[1], list_state);
+    let list_area = chunks[1];
 
     // 3. Footer summary
     let selected_count = items.iter().filter(|i| i.selected).count();
@@ -318,12 +377,121 @@ fn render_ui(frame: &mut Frame, items: &[SelectableCandidate], list_state: &mut 
             .border_style(Style::default().fg(Color::Green)),
     );
     frame.render_widget(footer, chunks[2]);
+    list_area
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    fn candidates(n: usize) -> Vec<SelectableCandidate> {
+        (0..n)
+            .map(|i| SelectableCandidate {
+                candidate: PruneResult {
+                    repo_path: PathBuf::from(format!("/test/repo{i}")),
+                    adapter_name: "npm".to_string(),
+                    bloat_dir: "node_modules".to_string(),
+                    size_freed: 1024,
+                    shared_bytes: 0,
+                    runtime: None,
+                    status: crate::engine::PruneStatus::SkippedDryRun,
+                },
+                selected: true,
+            })
+            .collect()
+    }
+
+    fn mouse_at(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    /// Draw through the real `render_ui`, so the rectangle under test is the one the
+    /// layout produced rather than one the test made up.
+    fn drawn(items: &[SelectableCandidate], state: &mut ListState) -> Rect {
+        let mut terminal =
+            Terminal::new(ratatui::backend::TestBackend::new(100, 20)).expect("test terminal");
+        let mut area = Rect::default();
+        terminal
+            .draw(|f| area = render_ui(f, items, state))
+            .expect("draw");
+        area
+    }
+
+    #[test]
+    fn a_click_moves_the_cursor_and_a_double_click_toggles_the_mark() {
+        let mut items = candidates(5);
+        let mut state = ListState::default();
+        state.select(Some(0));
+        let area = drawn(&items, &mut state);
+        let mut clicks = ClickTracker::default();
+        let t0 = Instant::now();
+        // Row 3 of the list sits three lines under the first data row.
+        let (x, y) = (area.x + 5, area.y + 1 + 3);
+
+        let click = mouse_at(MouseEventKind::Down(MouseButton::Left), x, y);
+        handle_mouse(click, area, &mut items, &mut state, &mut clicks, t0);
+        assert_eq!(state.selected(), Some(3));
+        assert!(items[3].selected, "one click only moves the cursor");
+
+        handle_mouse(
+            click,
+            area,
+            &mut items,
+            &mut state,
+            &mut clicks,
+            t0 + Duration::from_millis(100),
+        );
+        assert!(!items[3].selected, "the second click toggles the mark");
+    }
+
+    #[test]
+    fn clicks_on_the_border_or_below_the_rows_do_nothing() {
+        let mut items = candidates(2);
+        let mut state = ListState::default();
+        state.select(Some(1));
+        let area = drawn(&items, &mut state);
+        let mut clicks = ClickTracker::default();
+        let t0 = Instant::now();
+        for (x, y) in [(area.x + 5, area.y), (area.x + 5, area.y + 1 + 2)] {
+            let click = mouse_at(MouseEventKind::Down(MouseButton::Left), x, y);
+            handle_mouse(click, area, &mut items, &mut state, &mut clicks, t0);
+        }
+        assert_eq!(state.selected(), Some(1));
+        assert!(items.iter().all(|i| i.selected));
+    }
+
+    #[test]
+    fn the_wheel_moves_three_rows_and_stops_at_the_ends() {
+        let mut items = candidates(10);
+        let mut state = ListState::default();
+        state.select(Some(0));
+        let area = drawn(&items, &mut state);
+        let mut clicks = ClickTracker::default();
+        let t0 = Instant::now();
+        let (x, y) = (area.x + 5, area.y + 2);
+
+        let down = mouse_at(MouseEventKind::ScrollDown, x, y);
+        handle_mouse(down, area, &mut items, &mut state, &mut clicks, t0);
+        assert_eq!(state.selected(), Some(3));
+        for _ in 0..5 {
+            handle_mouse(down, area, &mut items, &mut state, &mut clicks, t0);
+        }
+        assert_eq!(state.selected(), Some(9));
+        let up = mouse_at(MouseEventKind::ScrollUp, x, y);
+        handle_mouse(up, area, &mut items, &mut state, &mut clicks, t0);
+        assert_eq!(state.selected(), Some(6));
+
+        // Over the header it is somebody else's pixels.
+        let off = mouse_at(MouseEventKind::ScrollUp, x, 0);
+        handle_mouse(off, area, &mut items, &mut state, &mut clicks, t0);
+        assert_eq!(state.selected(), Some(6));
+    }
 
     #[test]
     fn test_selectable_candidate_struct() {

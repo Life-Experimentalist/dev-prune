@@ -653,6 +653,23 @@ pub const INSTALL_RECEIPT_FILE: &str = "install.json";
 /// something that will never send one is a hang.
 pub const ENV_NO_TUI: &str = "DEV_PRUNE_NO_TUI";
 
+/// Set to any value to leave the mouse alone in the full-screen views.
+///
+/// Mouse capture hands every click and drag to the program, which is what stops the
+/// terminal from selecting text on its own: with it on, copying a path out of the
+/// dashboard needs the terminal's bypass modifier (usually Shift). Someone who copies
+/// paths more than they click rows sets this and keeps the keyboard-only views.
+pub const ENV_NO_MOUSE: &str = "DEV_PRUNE_NO_MOUSE";
+
+/// Two left clicks on the same row inside this many milliseconds make a double click.
+///
+/// Terminals report clicks, not double clicks, so the views time the pair themselves.
+/// 400 ms is the figure desktop toolkits default to; shorter misses ordinary hands.
+pub const DOUBLE_CLICK_MS: u64 = 400;
+
+/// Rows the selection moves for one notch of the mouse wheel.
+pub const WHEEL_ROWS: usize = 3;
+
 /// Environment variable that overrides the `language` setting for one invocation.
 ///
 /// What a script or a CI job sets when it wants output in a known language whatever the

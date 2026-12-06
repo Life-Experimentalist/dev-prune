@@ -6,12 +6,15 @@
 use std::io::{Stdout, stdout};
 use std::panic::PanicHookInfo;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::Result;
 use crossterm::ExecutableCommand;
 use crossterm::cursor::Show;
-use crossterm::event;
+use crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyEvent, MouseEvent,
+};
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
@@ -19,6 +22,7 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
 pub mod config_view;
+pub mod mouse;
 pub mod selection_view;
 pub mod status_view;
 
@@ -43,12 +47,26 @@ pub fn full_screen_is_usable() -> bool {
     std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
 }
 
+/// Whether mouse capture is currently on, so every exit path knows to turn it off.
+///
+/// Process-wide because the panic hook has no access to the `Tui` and must still be able
+/// to undo it: a terminal left capturing the mouse prints escape sequences on every
+/// click once the program is gone.
+static MOUSE_CAPTURED: AtomicBool = AtomicBool::new(false);
+
 /// Put the terminal back the way it was found.
 ///
 /// Every step is best-effort and independent: if leaving the alternate screen fails there
 /// is still a raw-mode flag to clear, and a terminal left in raw mode with a hidden cursor
 /// is a terminal the user has to close and reopen.
 fn restore_terminal() {
+    // Before raw mode goes: on Windows, turning capture off writes back the console
+    // mode saved when it was turned on. A flag rather than an unconditional call, so
+    // a view that never enabled capture (or a panic before it did) does not touch the
+    // console input mode at all.
+    if MOUSE_CAPTURED.swap(false, Ordering::SeqCst) {
+        let _ = stdout().execute(DisableMouseCapture);
+    }
     let _ = disable_raw_mode();
     let _ = stdout().execute(LeaveAlternateScreen);
     let _ = stdout().execute(Show);
@@ -111,6 +129,23 @@ impl Tui {
         }
     }
 
+    /// Like [`Tui::new`], then switch on mouse capture unless `DEV_PRUNE_NO_MOUSE` is set.
+    ///
+    /// Opt-in per view because capture takes away the terminal's own text selection, and
+    /// a view with nothing to click (the config wizard) gains nothing for that loss.
+    /// Capture goes on only after `Self` exists, so `Drop` and the panic hook already
+    /// cover it. A terminal that refuses it just leaves the keyboard-only view.
+    pub fn new_with_mouse() -> Result<Self> {
+        let tui = Self::new()?;
+        let no_mouse = std::env::var_os(crate::constants::ENV_NO_MOUSE);
+        if mouse::capture_wanted(no_mouse.as_deref())
+            && stdout().execute(EnableMouseCapture).is_ok()
+        {
+            MOUSE_CAPTURED.store(true, Ordering::SeqCst);
+        }
+        Ok(tui)
+    }
+
     /// Discard input that arrived before the view was ready for it.
     ///
     /// The Enter keypress that launched the command is still queued when the loop starts,
@@ -134,4 +169,20 @@ impl Drop for Tui {
         let prior = Arc::clone(&self.prior_hook);
         std::panic::set_hook(Box::new(move |info| prior(info)));
     }
+}
+
+/// Read the next event, hand a mouse event to `on_mouse`, and return a key event if that
+/// is what it was.
+///
+/// Lets a view keep its key-only loop shape: mouse events are consumed here and every
+/// other kind (resize, focus) comes back as `None`, which the loop already ignores.
+pub(crate) fn read_key(on_mouse: impl FnOnce(MouseEvent)) -> Result<Option<KeyEvent>> {
+    Ok(match event::read()? {
+        Event::Key(key) => Some(key),
+        Event::Mouse(m) => {
+            on_mouse(m);
+            None
+        }
+        _ => None,
+    })
 }
