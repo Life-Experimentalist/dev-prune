@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -21,8 +21,10 @@ use ratatui::widgets::*;
 
 use crate::constants;
 use crate::engine::{RepoStatusEntry, SkipReason};
+use crate::inspect::{self, HISTOGRAM_WEEKS, RepoDetail};
 use crate::output::format_bytes;
-use crate::tui::Tui;
+use crate::tui::status_columns::{self as columns, Column};
+use crate::tui::{Tui, row_position, vertical_scrollbar};
 
 /// Mode the status view is in.
 enum ViewMode {
@@ -109,7 +111,7 @@ impl Filter {
             Filter::WithBloat => repo.reclaimable_bytes > 0,
             Filter::Problems => matches!(
                 repo.reason,
-                SkipReason::PathMissing | SkipReason::ConfigError(_)
+                SkipReason::PathMissing | SkipReason::ConfigError(_) | SkipReason::UntrustedOwner
             ),
         }
     }
@@ -117,6 +119,10 @@ impl Filter {
 
 struct StatusApp<'a> {
     repos: &'a [RepoStatusEntry],
+    /// Display name per index into `repos`, worked out once per load. A name reads the
+    /// repository's `.devprune.json` and compares against every other path, which is far
+    /// too much to repeat for every row on every redraw.
+    names: Vec<String>,
     /// Indices into `repos`, filtered and sorted — the rows actually on screen.
     ///
     /// The table addresses this, everything else addresses `repos`. Keeping the two
@@ -144,38 +150,39 @@ struct StatusApp<'a> {
     /// "why is this one so big" needs the breakdown. Tab hides it for anyone who wants the
     /// full-width table back.
     pub show_inspector: bool,
+    /// How many scrollable columns are off the left edge.
+    column_offset: usize,
+    /// The furthest `column_offset` can go on the last frame drawn.
+    max_column_offset: usize,
+    /// The arrow keys scroll the inspector instead of the list. Entered with Tab, and only
+    /// where there is something to scroll to, so Tab stays a plain show and hide on a
+    /// terminal tall enough for everything.
+    details_focused: bool,
+    /// Rows the inspector is scrolled down, and how far it can go.
+    details_scroll: u16,
+    details_max_scroll: u16,
+    /// Rows the inspector shows at once, which is what PageUp and PageDown move by.
+    details_page: u16,
+    /// The repository `details_scroll` belongs to.
+    details_repo: Option<usize>,
+    /// Whether the terminal can hold the table and the inspector together.
+    inspector_fits: bool,
     /// Whether the last frame had room to draw the inspector. `show_inspector` is only
     /// the wish; on a small terminal nobody would see what the worker collected.
     inspector_drawn: bool,
     /// What the inspector shows beyond the status scan, per index into `repos`. Filled
     /// lazily by a worker thread, because a commit histogram and a walk of every bloat
     /// directory cost far too much to collect for eighty repositories up front.
-    details: HashMap<usize, InspectorDetail>,
+    details: HashMap<usize, RepoDetail>,
     /// The repository whose details a worker is collecting now. One at a time: holding
     /// the arrow key down the list would otherwise start a disk walk per row passed.
     inflight: Option<usize>,
-    detail_tx: mpsc::Sender<(usize, InspectorDetail)>,
-    detail_rx: mpsc::Receiver<(usize, InspectorDetail)>,
+    detail_tx: mpsc::Sender<(usize, RepoDetail)>,
+    detail_rx: mpsc::Receiver<(usize, RepoDetail)>,
     /// A pending `i`: the repository and whether the keypress would ignore it (`true`) or
     /// stop ignoring it. `i` changes what every later pass is allowed to delete, and it
     /// sits one key away from `j` and `k`, so it waits for a `y`.
     pending_ignore: Option<(usize, bool)>,
-}
-
-/// How many weeks of commits the inspector's histogram covers: half a year shows whether
-/// a repository was abandoned or is just quiet this month.
-const HISTOGRAM_WEEKS: usize = 26;
-
-/// How many of the largest entries inside the bloat directories the inspector lists.
-const LARGEST_ENTRIES: usize = 5;
-
-/// The inspector's figures that the status scan does not collect.
-struct InspectorDetail {
-    /// Commits per week, oldest first. `None` when git would not read the history.
-    weekly_commits: Option<Vec<u32>>,
-    /// The largest top-level entries inside the bloat directories, largest first, each
-    /// named `<bloat dir>/<entry>`.
-    largest: Vec<(String, u64)>,
 }
 
 /// Why this repository cannot be checked for pruning, or `None` if it can be.
@@ -200,6 +207,9 @@ fn refusal(repo: &RepoStatusEntry) -> Option<String> {
             Some("path is missing — `devp unlink --missing` clears it".to_string())
         }
         SkipReason::ConfigError(e) => Some(format!("config error: {e}")),
+        SkipReason::UntrustedOwner => {
+            Some("Git refuses this folder's owner. Run `devp trust --fix-ownership`.".to_string())
+        }
     }
 }
 
@@ -209,8 +219,14 @@ impl<'a> StatusApp<'a> {
         let mut table_state = TableState::default();
         table_state.select(Some(0));
         let (detail_tx, detail_rx) = mpsc::channel();
+        let all_paths: Vec<_> = repos.iter().map(|r| r.path.clone()).collect();
+        let names = repos
+            .iter()
+            .map(|r| crate::engine::compute_display_name(&r.path, &all_paths))
+            .collect();
         let mut app = Self {
             repos,
+            names,
             view: Vec::new(),
             table_state,
             selected,
@@ -223,6 +239,14 @@ impl<'a> StatusApp<'a> {
             notice: None,
             should_reload: false,
             show_inspector: true,
+            column_offset: 0,
+            max_column_offset: 0,
+            details_focused: false,
+            details_scroll: 0,
+            details_max_scroll: 0,
+            details_page: 0,
+            details_repo: None,
+            inspector_fits: false,
             inspector_drawn: false,
             details: HashMap::new(),
             inflight: None,
@@ -366,6 +390,7 @@ impl<'a> StatusApp<'a> {
             .filter(|&i| matches!(self.repos[i].reason, SkipReason::Candidate))
             .collect();
         let any_selected = visible.iter().any(|&i| self.selected[i]);
+        self.notice = None;
         for i in visible {
             self.selected[i] = !any_selected;
         }
@@ -407,6 +432,41 @@ impl<'a> StatusApp<'a> {
         self.repos.iter().filter(|r| refusal(r).is_none()).count()
     }
 
+    /// What Tab does next, which depends on what is on screen: show the details, move into
+    /// them if they do not all fit, or put them away.
+    fn press_tab(&mut self) {
+        if self.details_focused {
+            self.details_focused = false;
+            if self.inspector_fits {
+                self.show_inspector = false;
+            }
+        } else if !self.inspector_fits {
+            // No room beside or below the table, so the details take its place.
+            self.details_focused = true;
+        } else if !self.show_inspector {
+            self.show_inspector = true;
+        } else if self.details_max_scroll > 0 {
+            self.details_focused = true;
+        } else {
+            self.show_inspector = false;
+        }
+    }
+
+    /// A key pressed while the arrows belong to the details.
+    fn scroll_details(&mut self, key: KeyCode) {
+        let page = self.details_page.max(1);
+        let to = match key {
+            KeyCode::Up | KeyCode::Char('k') => self.details_scroll.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => self.details_scroll.saturating_add(1),
+            KeyCode::PageUp => self.details_scroll.saturating_sub(page),
+            KeyCode::PageDown => self.details_scroll.saturating_add(page),
+            KeyCode::Home | KeyCode::Char('g') => 0,
+            KeyCode::End | KeyCode::Char('G') => self.details_max_scroll,
+            _ => return,
+        };
+        self.details_scroll = to.min(self.details_max_scroll);
+    }
+
     /// Store whatever the worker finished, and start one for the highlighted repository
     /// if nothing is running and its details are not known yet. Called once per loop
     /// turn, so the inspector fills in on the next redraw without blocking a keypress.
@@ -424,73 +484,19 @@ impl<'a> StatusApp<'a> {
             return;
         };
         let repo = &self.repos[idx];
-        if self.details.contains_key(&idx) || matches!(repo.reason, SkipReason::PathMissing) {
+        if self.details.contains_key(&idx) || !inspect::is_readable(repo) {
             return;
         }
-        let path = repo.path.clone();
-        let dirs: Vec<(String, PathBuf)> = repo
-            .bloat_dirs
-            .iter()
-            .map(|b| (b.name.clone(), b.path.clone()))
-            .collect();
+        let repo = repo.clone();
         let tx = self.detail_tx.clone();
         self.inflight = Some(idx);
         std::thread::spawn(move || {
-            let detail = InspectorDetail {
-                weekly_commits: weekly_commits(&path),
-                largest: largest_entries(&dirs, LARGEST_ENTRIES),
-            };
+            let detail = inspect::detail(&repo);
             // The receiver is gone once the user quits or the view reloads; the
             // answer is simply no longer wanted.
             let _ = tx.send((idx, detail));
         });
     }
-}
-
-/// Commits per week over the last [`HISTOGRAM_WEEKS`] weeks, oldest first, or `None` when
-/// git will not read the repository.
-fn weekly_commits(repo: &Path) -> Option<Vec<u32>> {
-    // A stall gives no histogram rather than a view that waits on it forever.
-    let output = crate::scanner::git::git_output(
-        repo,
-        &[
-            "log",
-            &format!("--since={HISTOGRAM_WEEKS}.weeks"),
-            "--format=%ct",
-        ],
-        crate::scanner::git::stall_ceiling(),
-    )
-    .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let stamps: Vec<i64> = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|l| l.trim().parse().ok())
-        .collect();
-    Some(bucket_by_week(
-        &stamps,
-        chrono::Utc::now().timestamp(),
-        HISTOGRAM_WEEKS,
-    ))
-}
-
-/// Count `stamps` (Unix seconds) into `weeks` week-long buckets ending at `now`, oldest
-/// bucket first. Anything outside the window is dropped, including a commit dated in the
-/// future by a skewed clock.
-fn bucket_by_week(stamps: &[i64], now: i64, weeks: usize) -> Vec<u32> {
-    const WEEK: i64 = 7 * 24 * 60 * 60;
-    let mut buckets = vec![0u32; weeks];
-    for &t in stamps {
-        if t > now {
-            continue;
-        }
-        let age = ((now - t) / WEEK) as usize;
-        if age < weeks {
-            buckets[weeks - 1 - age] += 1;
-        }
-    }
-    buckets
 }
 
 /// One character per bucket, scaled to the busiest one. An empty week is a dot rather
@@ -509,32 +515,6 @@ fn sparkline(counts: &[u32]) -> String {
             }
         })
         .collect()
-}
-
-/// The `n` largest top-level entries across `dirs`, largest first. Top level only: inside
-/// `node_modules` that is one line per package, which is the level a person can act on.
-/// Symlinked entries are not followed, the same as every other size in this tool.
-fn largest_entries(dirs: &[(String, PathBuf)], n: usize) -> Vec<(String, u64)> {
-    let mut entries: Vec<(String, u64)> = Vec::new();
-    for (name, dir) in dirs {
-        let Ok(read) = std::fs::read_dir(dir) else {
-            continue;
-        };
-        for entry in read.flatten() {
-            let size = match entry.file_type() {
-                Ok(t) if t.is_dir() => crate::adapters::dir_size(&entry.path()),
-                Ok(t) if t.is_file() => entry.metadata().map(|m| m.len()).unwrap_or(0),
-                _ => 0,
-            };
-            entries.push((
-                format!("{name}/{}", entry.file_name().to_string_lossy()),
-                size,
-            ));
-        }
-    }
-    entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    entries.truncate(n);
-    entries
 }
 
 /// Split the reclaimable total into what a prune would free *now* and everything.
@@ -586,17 +566,24 @@ fn tools_summary(repos: &[RepoStatusEntry]) -> Vec<(&'static str, u64, usize)> {
 ///
 /// Re-runs automatically when the user toggles ignore config in `devprune.json` so the
 /// status reflects the change immediately.
+///
+/// `scanned` is the scan the caller has already done and shown progress for. `rescan` is
+/// only for the reload after a toggle, and has to show its own progress: a scan takes
+/// tens of seconds on a large registry, and the first version of this ran a second one
+/// behind a blank screen before the dashboard appeared.
 pub fn render_status_tui(
-    repos_loader: &dyn Fn() -> Vec<RepoStatusEntry>,
+    scanned: &[RepoStatusEntry],
+    rescan: &dyn Fn() -> Vec<RepoStatusEntry>,
 ) -> Result<Option<Vec<PathBuf>>> {
+    let mut reloaded: Option<Vec<RepoStatusEntry>> = None;
     loop {
-        let repos = repos_loader();
+        let repos = reloaded.as_deref().unwrap_or(scanned);
 
         if repos.is_empty() {
             return Ok(None);
         }
 
-        let mut app = StatusApp::new(&repos);
+        let mut app = StatusApp::new(repos);
         {
             // Scoped so the terminal is restored before anything below prints, and on
             // every exit path from the loop — return, error, or panic.
@@ -607,6 +594,8 @@ pub fn render_status_tui(
 
         if app.should_reload {
             // User toggled ignore — reload and re-render
+            drop(app);
+            reloaded = Some(rescan());
             continue;
         }
 
@@ -684,7 +673,22 @@ fn run_status_loop(
                 }
                 continue;
             }
+            // A notice answers the key before it, so the next key retires it.
+            app.notice = None;
+            if app.details_focused {
+                match key.code {
+                    KeyCode::Tab => app.press_tab(),
+                    KeyCode::Esc => app.details_focused = false,
+                    KeyCode::Char('q') => return Ok(()),
+                    code => app.scroll_details(code),
+                }
+                continue;
+            }
             match key.code {
+                KeyCode::Left => app.column_offset = app.column_offset.saturating_sub(1),
+                KeyCode::Right => {
+                    app.column_offset = (app.column_offset + 1).min(app.max_column_offset);
+                }
                 KeyCode::Up | KeyCode::Char('k') => app.move_up(),
                 KeyCode::Down | KeyCode::Char('j') => app.move_down(),
                 KeyCode::Home | KeyCode::Char('g') => app.table_state.select(Some(0)),
@@ -751,10 +755,11 @@ fn run_status_loop(
                 }
                 KeyCode::Char('i') | KeyCode::Char('I') => {
                     // Asks first; the write happens on `y`, in the branch above.
-                    if let Some(idx) = app.cursor_repo()
-                        && let Some(would_ignore) = ignore_toggle_for(&app.repos[idx])?
-                    {
-                        app.pending_ignore = Some((idx, would_ignore));
+                    if let Some(idx) = app.cursor_repo() {
+                        match ignore_toggle_for(&app.repos[idx])? {
+                            Some(would_ignore) => app.pending_ignore = Some((idx, would_ignore)),
+                            None => app.notice = Some(why_ignore_is_fixed(&app.repos[idx])),
+                        }
                     }
                 }
                 KeyCode::Enter => {
@@ -773,9 +778,7 @@ fn run_status_loop(
                         return Ok(());
                     }
                 }
-                KeyCode::Tab => {
-                    app.show_inspector = !app.show_inspector;
-                }
+                KeyCode::Tab => app.press_tab(),
                 KeyCode::Char('q') => return Ok(()),
                 _ => {}
             }
@@ -803,6 +806,16 @@ fn ignore_toggle_for(repo: &RepoStatusEntry) -> Result<Option<bool>> {
     // `i` on such a row write `ignore: true` and delete the marker, leaving it ignored.
     let legacy = repo.path.join(crate::constants::DEVPRUNE_IGNORE_FILE);
     Ok(Some(!(per_repo.ignore || legacy.exists())))
+}
+
+/// Why `i` did nothing on a row [`ignore_toggle_for`] has no answer for.
+fn why_ignore_is_fixed(repo: &RepoStatusEntry) -> String {
+    if matches!(repo.reason, SkipReason::PathMissing) {
+        "That folder is gone, so there is nothing to write the setting into.".to_string()
+    } else {
+        "Ignore is set by the committed project.devprune.json. Edit that file to change it."
+            .to_string()
+    }
 }
 
 /// Write the answer to a confirmed `i`.
@@ -865,7 +878,7 @@ fn reason_color(reason: &SkipReason) -> Color {
         SkipReason::Ignored | SkipReason::NoBloat => Color::DarkGray,
         SkipReason::PathMissing => Color::Red,
         // Actionable rather than broken: the repo is fine, its config file is not.
-        SkipReason::ConfigError(_) => Color::Yellow,
+        SkipReason::ConfigError(_) | SkipReason::UntrustedOwner => Color::Yellow,
     }
 }
 
@@ -975,310 +988,152 @@ fn render_ui(frame: &mut Frame, app: &mut StatusApp) {
         ));
     frame.render_widget(header_widget, outer[0]);
 
-    // ── Table ─────────────────────────────────────────────────────────────────
-    let col_headers = Row::new(vec![
-        Cell::from(if is_prune_mode { "Sel" } else { "#" })
-            .style(Style::default().add_modifier(Modifier::BOLD)),
-        Cell::from("Repository").style(Style::default().add_modifier(Modifier::BOLD)),
-        Cell::from("Status / Reason").style(Style::default().add_modifier(Modifier::BOLD)),
-        Cell::from("Adapters").style(Style::default().add_modifier(Modifier::BOLD)),
-        Cell::from("Bloat").style(Style::default().add_modifier(Modifier::BOLD)),
-        Cell::from("Last Activity").style(Style::default().add_modifier(Modifier::BOLD)),
-        Cell::from("Last Pruned").style(Style::default().add_modifier(Modifier::BOLD)),
-    ])
-    .height(1)
-    .bottom_margin(1)
-    // The bar's background is a fixed dark navy, so the foreground must be fixed
-    // too: on a light-theme terminal the default foreground is near-black and
-    // vanishes into it.
-    .style(Style::default().bg(Color::Rgb(20, 25, 40)).fg(Color::White));
-
-    // Rows sitting on one of the fixed dark backgrounds (selection green, highlight
-    // blue) need explicitly light text; everywhere else the terminal's own default
-    // foreground is the only colour guaranteed readable on both light and dark themes.
-    let highlighted_row = app.table_state.selected();
-
-    // Once per frame, not once per row — display names are relative to each other,
-    // so the row closure below needs the full list, but rebuilding it n times made
-    // every redraw O(n²) in path clones.
-    let all_paths: Vec<_> = app.repos.iter().map(|r| r.path.clone()).collect();
-
-    let rows: Vec<Row> = app
-        .view
-        .iter()
-        .enumerate()
-        .map(|(row, &i)| {
-            let repo = &app.repos[i];
-            let is_selected = app.selected[i];
-            let color = reason_color(&repo.reason);
-
-            let sel_cell = if is_prune_mode {
-                if matches!(repo.reason, SkipReason::Candidate) {
-                    if is_selected {
-                        Cell::from("[x]").style(
-                            Style::default()
-                                .fg(Color::Green)
-                                .add_modifier(Modifier::BOLD),
-                        )
-                    } else {
-                        Cell::from("[ ]").style(Style::default().fg(Color::DarkGray))
-                    }
-                } else {
-                    Cell::from(" — ").style(Style::default().fg(Color::DarkGray))
-                }
-            } else {
-                Cell::from(format!("{}", row + 1)).style(Style::default().fg(Color::DarkGray))
-            };
-
-            let path_str = crate::engine::compute_display_name(&repo.path, &all_paths);
-
-            let reason_str = repo.reason.to_string();
-            let adapters_str = if repo.adapters.is_empty() {
-                "—".to_string()
-            } else {
-                repo.adapters.join(", ")
-            };
-            let bloat_str = if repo.reclaimable_bytes > 0 {
-                format_bytes(repo.reclaimable_bytes)
-            } else {
-                "—".to_string()
-            };
-            // Green means "you can have these bytes back" everywhere in this tool, so a
-            // dash — nothing to reclaim — must not borrow the same colour.
-            let bloat_color = if repo.reclaimable_bytes > 0 {
-                Color::Green
-            } else {
-                Color::DarkGray
-            };
-            let activity_str = repo
-                .last_activity
-                .map(|d| d.format("%Y-%m-%d").to_string())
-                .unwrap_or_else(|| "—".to_string());
-            let pruned_str = repo
-                .entry
-                .last_pruned_at
-                .map(|d| d.format("%Y-%m-%d").to_string())
-                .unwrap_or_else(|| "Never".to_string());
-
-            let row_style = if is_selected {
-                Style::default().bg(Color::Rgb(20, 50, 30))
-            } else {
-                Style::default()
-            };
-
-            // `row`, not `i`: the highlight is a position in the view, and comparing it to
-            // a repository index lit the wrong row whenever a sort or filter was active.
-            let on_dark_bg = is_selected || highlighted_row == Some(row);
-            let path_style = if on_dark_bg {
-                Style::default().fg(Color::White)
-            } else {
-                Style::default()
-            };
-            let date_color = if on_dark_bg {
-                Color::Gray
-            } else {
-                Color::DarkGray
-            };
-
-            Row::new(vec![
-                sel_cell,
-                Cell::from(path_str).style(path_style),
-                Cell::from(reason_str).style(Style::default().fg(color)),
-                Cell::from(adapters_str),
-                Cell::from(bloat_str).style(Style::default().fg(bloat_color)),
-                Cell::from(activity_str).style(Style::default().fg(date_color)),
-                Cell::from(pruned_str).style(Style::default().fg(date_color)),
-            ])
-            .style(row_style)
-        })
-        .collect();
-
+    // ── Table and inspector ──────────────────────────────────────────────────
     // Beside the table when there is room for both, below it on a narrow but tall
-    // terminal, and not at all when neither fits. Hiding it outright below 110 columns
-    // meant a split pane or a laptop screen never saw it, with nothing saying why.
-    let (table_area, inspector_area, compact) = if !app.show_inspector {
-        (outer[1], None, false)
-    } else if frame.area().width >= 110 {
-        let horizontal = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Percentage(60), Constraint::Percentage(40)])
-            .split(outer[1]);
-        (horizontal[0], Some(horizontal[1]), true)
-    } else if outer[1].height >= 24 {
-        let vertical = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
-            .split(outer[1]);
-        (vertical[0], Some(vertical[1]), false)
+    // terminal, and in its place, on Tab, when neither fits.
+    let body = outer[1];
+    let beside = frame.area().width >= 110;
+    app.inspector_fits = beside || body.height >= 24;
+    let (table_area, inspector_area) = if !app.inspector_fits {
+        if app.details_focused {
+            (None, Some(body))
+        } else {
+            (Some(body), None)
+        }
+    } else if !app.show_inspector {
+        (Some(body), None)
     } else {
-        (outer[1], None, false)
+        let (direction, table_share) = if beside {
+            (Direction::Horizontal, 60)
+        } else {
+            (Direction::Vertical, 55)
+        };
+        let split = Layout::default()
+            .direction(direction)
+            .constraints([
+                Constraint::Percentage(table_share),
+                Constraint::Percentage(100 - table_share),
+            ])
+            .split(body);
+        (Some(split[0]), Some(split[1]))
     };
     app.inspector_drawn = inspector_area.is_some();
 
-    let table_constraints = if compact {
-        vec![
-            Constraint::Length(4),  // sel/#
-            Constraint::Min(16),    // path
-            Constraint::Length(18), // reason
-            Constraint::Length(12), // adapters
-            Constraint::Length(10), // bloat
-            Constraint::Length(0),  // last activity
-            Constraint::Length(0),  // last pruned
-        ]
+    if let Some(area) = table_area {
+        render_table(frame, area, app);
+    }
+    if let Some(area) = inspector_area {
+        render_inspector(frame, area, app);
     } else {
-        vec![
-            Constraint::Length(4),  // sel/#
-            Constraint::Min(24),    // path
-            Constraint::Length(22), // reason
-            Constraint::Length(16), // adapters
-            Constraint::Length(11), // bloat
-            Constraint::Length(13), // last activity
-            Constraint::Length(13), // last pruned
-        ]
-    };
-
-    let table = Table::new(rows, table_constraints)
-        .header(col_headers)
-        .block(
-            Block::default()
-                .title(" Registered Repositories ")
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::DarkGray)),
-        )
-        .row_highlight_style(
-            Style::default()
-                .bg(Color::Rgb(30, 40, 70))
-                .add_modifier(Modifier::BOLD),
-        )
-        .highlight_symbol("▶ ");
-
-    // The real state, not a clone: ratatui stores the computed scroll offset back into
-    // it, and rendering into a throwaway copy pins the viewport to the top — the
-    // moment the selection moved below the visible rows it simply left the screen.
-    frame.render_stateful_widget(table, table_area, &mut app.table_state);
-
-    if let Some(insp_area) = inspector_area {
-        render_inspector(frame, insp_area, app);
+        app.details_focused = false;
     }
 
-    // ── Footer ────────────────────────────────────────────────────────────────
-    let mut footer_lines = if is_prune_mode {
+    // ── Footer ───────────────────────────────────────────────────────────────
+    // Every key that does something right now, in plain words, in a width that fits a
+    // 100 column terminal.
+    let key = |k: &'static str| {
+        Span::styled(
+            k,
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        )
+    };
+    let hints = |pairs: &[(&'static str, &'static str)]| {
+        Line::from(
+            pairs
+                .iter()
+                .flat_map(|&(k, what)| [key(k), Span::raw(format!(" {what}  "))])
+                .collect::<Vec<_>>(),
+        )
+    };
+    let notice = app
+        .notice
+        .as_ref()
+        .map(|msg| Line::styled(format!("⚠ {msg}"), Style::default().fg(Color::Yellow)));
+    let mut footer_lines = if app.details_focused {
         vec![
-            Line::from(vec![
-                Span::styled("Selected: ", Style::default().fg(Color::DarkGray)),
-                // Bold carries the count; green carries the bytes, the same as it does
-                // in every other view. The whole line used to be yellow, which is the
-                // colour this screen already uses for "you are in the destructive mode"
-                // — saying it twice made neither reading land.
-                Span::styled(
-                    // "of N candidates" undercounted the moment Space started accepting
-                    // active repositories, and on a machine with no idle repository at
-                    // all it read "0 of 0" while rows were plainly selectable.
-                    format!(
-                        "{} of {} selectable  ",
-                        app.selected_count(),
-                        app.selectable_count()
-                    ),
-                    Style::default().add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    format!("({})", format_bytes(app.selected_bytes())),
-                    Style::default()
-                        .fg(Color::Green)
-                        .add_modifier(Modifier::BOLD),
-                ),
+            Line::styled(
+                "Reading the details. The list stays where it was.",
+                Style::default().fg(Color::DarkGray),
+            ),
+            hints(&[
+                ("[↑↓ j k]", "Scroll details"),
+                ("[PgUp PgDn]", "Page"),
+                ("[Home End g G]", "Top/bottom"),
             ]),
-            Line::from(vec![
-                Span::styled("[↑/↓/j/k]", Style::default().fg(Color::Cyan)),
-                Span::raw(" Navigate  "),
-                Span::styled("[PgUp/PgDn/g/G]", Style::default().fg(Color::Cyan)),
-                Span::raw(" Jump  "),
-                Span::styled("[Space]", Style::default().fg(Color::Cyan)),
-                Span::raw(" Toggle  "),
-                Span::styled("[a]", Style::default().fg(Color::Cyan)),
-                Span::raw(" Toggle All  "),
-                Span::styled(
-                    "[Enter]",
-                    Style::default()
-                        .fg(Color::Green)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::raw(" Prune Selected  "),
-                Span::styled("[Esc]", Style::default().fg(Color::Cyan)),
-                Span::raw(" Back to Browse  "),
-                Span::styled("[q]", Style::default().fg(Color::Cyan)),
-                Span::raw(" Quit"),
-            ]),
-            // Reuses the blank line the footer already reserved, so the notice costs no
-            // height against the fixed footer constraint.
-            Line::from(match &app.notice {
-                Some(msg) => vec![Span::styled(
-                    format!("⚠ {msg}"),
-                    Style::default().fg(Color::Yellow),
-                )],
-                None => vec![],
-            }),
+            hints(&[("[Tab Esc]", "Back to the list"), ("[q Ctrl-C]", "Quit")]),
         ]
     } else {
-        vec![
-            Line::from(vec![
-                Span::styled("Legend: ", Style::default().fg(Color::DarkGray)),
-                Span::styled("■ Candidate", Style::default().fg(Color::Green)),
-                Span::raw("  "),
-                Span::styled("■ Active", Style::default().fg(Color::Reset)),
-                Span::raw("  "),
-                // One swatch, because these two share a colour: neither needs anything
-                // from you, and a legend with two identical squares is worse than one.
-                Span::styled("■ Ignored / No Bloat", Style::default().fg(Color::DarkGray)),
-                Span::raw("  "),
-                Span::styled("■ Path Missing", Style::default().fg(Color::Red)),
-            ]),
-            Line::from(vec![
-                Span::styled("[↑/↓/j/k]", Style::default().fg(Color::Cyan)),
-                Span::raw(" Navigate  "),
-                Span::styled("[PgUp/PgDn/g/G]", Style::default().fg(Color::Cyan)),
-                Span::raw(" Jump  "),
-                // Every key is cyan; the two that change what the view does are also
-                // bold. They used to be yellow and magenta, which said "warning" and
-                // "nothing" respectively, and red is needed for real failures rather
-                // than for the key that closes a screen.
-                Span::styled(
-                    "[p]",
-                    Style::default()
-                        .fg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::raw(" Prune-Select Mode  "),
-                Span::styled(
-                    "[Tab]",
-                    Style::default()
-                        .fg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::raw(" Inspector  "),
-                Span::styled(
-                    "[i]",
-                    Style::default()
-                        .fg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::raw(" Toggle Ignore  "),
-                Span::styled("[q/Esc/Ctrl-C]", Style::default().fg(Color::Cyan)),
-                Span::raw(" Quit"),
-            ]),
-            Line::from(vec![
-                Span::styled(
-                    "[i] ",
-                    Style::default()
-                        .fg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    "asks, then toggles `ignore` in `.devprune.json` (kept out of `git status` via `.git/info/exclude`). Inert where a committed `project.devprune.json` sets `ignore`; edit that file instead.",
-                    Style::default().fg(Color::DarkGray),
-                ),
-            ]),
-        ]
+        let navigate = hints(&[
+            ("[↑↓ j k]", "Move"),
+            ("[←→]", "More columns"),
+            ("[PgUp PgDn]", "Page"),
+            ("[Home End g G]", "Top/bottom"),
+        ]);
+        if is_prune_mode {
+            vec![
+                notice.unwrap_or_else(|| {
+                    Line::from(vec![
+                        Span::styled("Selected: ", Style::default().fg(Color::DarkGray)),
+                        // Bold carries the count; green carries the bytes, the same as it
+                        // does in every other view.
+                        Span::styled(
+                            // "of N candidates" undercounted the moment Space started
+                            // accepting active repositories, and on a machine with no
+                            // idle repository at all it read "0 of 0" while rows were
+                            // plainly selectable.
+                            format!(
+                                "{} of {} selectable  ",
+                                app.selected_count(),
+                                app.selectable_count()
+                            ),
+                            Style::default().add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(
+                            format!("({})", format_bytes(app.selected_bytes())),
+                            Style::default()
+                                .fg(Color::Green)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                    ])
+                }),
+                navigate,
+                hints(&[
+                    ("[Space]", "Select"),
+                    ("[a]", "All"),
+                    ("[Enter]", "Prune"),
+                    ("[Tab]", "Details"),
+                    ("[i]", "Ignore"),
+                    ("[Esc]", "Back"),
+                    ("[q Ctrl-C]", "Quit"),
+                ]),
+            ]
+        } else {
+            vec![
+                notice.unwrap_or_else(|| {
+                    Line::from(vec![
+                        Span::styled("Legend: ", Style::default().fg(Color::DarkGray)),
+                        Span::styled("■ Candidate", Style::default().fg(Color::Green)),
+                        Span::raw("  "),
+                        Span::styled("■ Active", Style::default().fg(Color::Reset)),
+                        Span::raw("  "),
+                        // One swatch, because these two share a colour: neither needs
+                        // anything from you.
+                        Span::styled("■ Ignored / No Bloat", Style::default().fg(Color::DarkGray)),
+                        Span::raw("  "),
+                        Span::styled("■ Path Missing", Style::default().fg(Color::Red)),
+                    ])
+                }),
+                navigate,
+                hints(&[
+                    ("[p]", "Choose to prune"),
+                    ("[Tab]", "Details"),
+                    ("[i]", "Ignore/un-ignore"),
+                    ("[q Esc Ctrl-C]", "Quit"),
+                ]),
+            ]
+        }
     };
 
     // The state of the view, on both footers. Without it a filtered or searched table is
@@ -1340,7 +1195,10 @@ fn render_ui(frame: &mut Frame, app: &mut StatusApp) {
             Style::default().fg(Color::Red),
         ));
     }
-    footer_lines.push(Line::from(state_line));
+    // Not while the details have the keyboard: these three keys do nothing then.
+    if !app.details_focused {
+        footer_lines.push(Line::from(state_line));
+    }
 
     // The credit, on both footers, in the dimmest colour the theme has. It is one
     // constant and one push — a fork that does not want it deletes these two lines and
@@ -1362,7 +1220,7 @@ fn render_ui(frame: &mut Frame, app: &mut StatusApp) {
 
     if let Some((idx, would_ignore)) = app.pending_ignore {
         let repo = &app.repos[idx];
-        let name = crate::engine::compute_display_name(&repo.path, &all_paths);
+        let name = &app.names[idx];
         let (title, question) = if would_ignore {
             (
                 " Ignore repository ",
@@ -1379,6 +1237,10 @@ fn render_ui(frame: &mut Frame, app: &mut StatusApp) {
         };
         let text = vec![
             Line::raw(question),
+            Line::styled(
+                "Saved as `ignore` in .devprune.json, which Git is told not to list.",
+                Style::default().fg(Color::DarkGray),
+            ),
             Line::raw(""),
             Line::from(vec![
                 Span::styled(
@@ -1396,7 +1258,7 @@ fn render_ui(frame: &mut Frame, app: &mut StatusApp) {
                 Span::raw(" Cancel"),
             ]),
         ];
-        let area = centered(frame.area(), 64, 7);
+        let area = centered(frame.area(), 74, 9);
         frame.render_widget(Clear, area);
         frame.render_widget(
             Paragraph::new(text).wrap(Wrap { trim: false }).block(
@@ -1406,6 +1268,209 @@ fn render_ui(frame: &mut Frame, app: &mut StatusApp) {
                     .border_style(Style::default().fg(Color::Yellow)),
             ),
             area,
+        );
+    }
+}
+
+/// The list of repositories, with as many whole columns as `area` holds.
+fn render_table(frame: &mut Frame, area: Rect, app: &mut StatusApp) {
+    let is_prune_mode = matches!(app.mode, ViewMode::PruneSelect);
+    let frame_block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::DarkGray));
+    let inner = frame_block.inner(area);
+
+    let name_natural = app
+        .names
+        .iter()
+        .map(|n| columns::width_of(n))
+        .fold(columns::width_of("Repository"), u16::max);
+    let plan = columns::plan(
+        inner.width,
+        name_natural,
+        &columns::natural_widths(app.repos),
+        app.column_offset,
+    );
+    app.max_column_offset = plan.max_offset;
+    app.column_offset = plan.hidden_left;
+
+    let bold = Style::default().add_modifier(Modifier::BOLD);
+    let mut titles = vec![
+        Cell::from(if is_prune_mode { "Sel" } else { "#" }).style(bold),
+        Cell::from("Repository").style(bold),
+    ];
+    titles.extend(
+        plan.columns
+            .iter()
+            .map(|(column, _)| Cell::from(column.title()).style(bold)),
+    );
+    let col_headers = Row::new(titles)
+        .height(1)
+        .bottom_margin(1)
+        // The bar's background is a fixed dark navy, so the foreground must be fixed
+        // too: on a light-theme terminal the default foreground is near-black and
+        // vanishes into it.
+        .style(Style::default().bg(Color::Rgb(20, 25, 40)).fg(Color::White));
+
+    // Rows sitting on one of the fixed dark backgrounds (selection green, highlight
+    // blue) need explicitly light text; everywhere else the terminal's own default
+    // foreground is the only colour guaranteed readable on both light and dark themes.
+    let highlighted_row = app.table_state.selected();
+
+    let rows: Vec<Row> = app
+        .view
+        .iter()
+        .enumerate()
+        .map(|(row, &i)| {
+            let repo = &app.repos[i];
+            let is_selected = app.selected[i];
+
+            let sel_cell = if is_prune_mode {
+                if matches!(repo.reason, SkipReason::Candidate) {
+                    if is_selected {
+                        Cell::from("[x]").style(
+                            Style::default()
+                                .fg(Color::Green)
+                                .add_modifier(Modifier::BOLD),
+                        )
+                    } else {
+                        Cell::from("[ ]").style(Style::default().fg(Color::DarkGray))
+                    }
+                } else {
+                    Cell::from(" - ").style(Style::default().fg(Color::DarkGray))
+                }
+            } else {
+                Cell::from(format!("{}", row + 1)).style(Style::default().fg(Color::DarkGray))
+            };
+
+            // `row`, not `i`: the highlight is a position in the view, and comparing it to
+            // a repository index lit the wrong row whenever a sort or filter was active.
+            let on_dark_bg = is_selected || highlighted_row == Some(row);
+            let path_style = if on_dark_bg {
+                Style::default().fg(Color::White)
+            } else {
+                Style::default()
+            };
+            let date_color = if on_dark_bg {
+                Color::Gray
+            } else {
+                Color::DarkGray
+            };
+
+            let mut cells = vec![
+                sel_cell,
+                Cell::from(columns::fit(&app.names[i], plan.name_width)).style(path_style),
+            ];
+            cells.extend(plan.columns.iter().map(|&(column, width)| {
+                let style = match column {
+                    Column::Status => Style::default().fg(reason_color(&repo.reason)),
+                    Column::Adapters => Style::default(),
+                    // Green means "you can have these bytes back" everywhere in this
+                    // tool, so a dash must not borrow the same colour.
+                    Column::Bloat if repo.reclaimable_bytes > 0 => {
+                        Style::default().fg(Color::Green)
+                    }
+                    Column::Bloat => Style::default().fg(Color::DarkGray),
+                    Column::LastActivity | Column::LastPruned => Style::default().fg(date_color),
+                };
+                Cell::from(columns::fit(&column.text(repo), width)).style(style)
+            }));
+
+            let row_style = if is_selected {
+                Style::default().bg(Color::Rgb(20, 50, 30))
+            } else {
+                Style::default()
+            };
+            Row::new(cells).style(row_style)
+        })
+        .collect();
+
+    let mut constraints = vec![
+        Constraint::Length(columns::NUMBER_WIDTH),
+        Constraint::Length(plan.name_width),
+    ];
+    constraints.extend(plan.columns.iter().map(|&(_, w)| Constraint::Length(w)));
+
+    let table = Table::new(rows, constraints)
+        .header(col_headers)
+        .row_highlight_style(
+            Style::default()
+                .bg(Color::Rgb(30, 40, 70))
+                .add_modifier(Modifier::BOLD),
+        )
+        .highlight_symbol("▶ ")
+        .highlight_spacing(HighlightSpacing::Always);
+
+    // The real state, not a clone: ratatui stores the computed scroll offset back into
+    // it, and rendering into a throwaway copy pins the viewport to the top, so the
+    // moment the selection moved below the visible rows it simply left the screen.
+    frame.render_stateful_widget(table, inner, &mut app.table_state);
+
+    // The border goes on afterwards, because its titles say where the list ended up.
+    let sideways = plan.hidden_left > 0 || plan.hidden_right > 0;
+    let mut block = frame_block.title(" Registered Repositories ");
+    if sideways {
+        let mut hidden = Vec::new();
+        if plan.hidden_left > 0 {
+            hidden.push(format!("← {} more", plan.hidden_left));
+        }
+        if plan.hidden_right > 0 {
+            hidden.push(format!("{} more →", plan.hidden_right));
+        }
+        block = block.title_top(
+            Line::styled(
+                format!(" {} columns ", hidden.join("  |  ")),
+                Style::default().fg(Color::Cyan),
+            )
+            .right_aligned(),
+        );
+    }
+    // The column titles and the blank line under them are not rows.
+    let visible = usize::from(inner.height.saturating_sub(2));
+    let total = app.view.len();
+    let first = app.table_state.offset();
+    let overflowing = total > visible && visible > 0;
+    if overflowing {
+        block = block.title_bottom(
+            Line::styled(
+                row_position(first, visible, total),
+                Style::default().fg(Color::Cyan),
+            )
+            .right_aligned(),
+        );
+    }
+    frame.render_widget(block, area);
+
+    if overflowing {
+        vertical_scrollbar(
+            frame,
+            Rect {
+                x: area.x,
+                y: inner.y + 2,
+                width: area.width,
+                height: inner.height - 2,
+            },
+            first,
+            total - visible,
+            visible,
+        );
+    }
+    if sideways {
+        // Left of the row counter, which shares the bottom border.
+        let counter = if overflowing { 28 } else { 0 };
+        let bar = Rect {
+            x: area.x + 1,
+            y: area.y,
+            width: area.width.saturating_sub(2 + counter),
+            height: area.height,
+        };
+        let mut state = ScrollbarState::new(plan.max_offset + 1)
+            .position(plan.hidden_left)
+            .viewport_content_length(plan.columns.len());
+        frame.render_stateful_widget(
+            Scrollbar::new(ScrollbarOrientation::HorizontalBottom),
+            bar,
+            &mut state,
         );
     }
 }
@@ -1422,16 +1487,25 @@ fn centered(area: Rect, width: u16, height: u16) -> Rect {
     }
 }
 
+/// One `label: value` line of the inspector.
+fn field(label: &str, value: String, color: Color) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(format!(" {label}: "), Style::default().fg(Color::DarkGray)),
+        Span::styled(value, Style::default().fg(color)),
+    ])
+}
+
 /// The highlighted repository in full: what the table's one number per row is made of,
 /// and the history that says whether the repository is abandoned or only quiet. Those
 /// two questions decide whether to prune, and neither fits in a table column.
-fn render_inspector(frame: &mut Frame, area: Rect, app: &StatusApp) {
+fn render_inspector(frame: &mut Frame, area: Rect, app: &mut StatusApp) {
     let highlighted_row = app.table_state.selected();
     let selected_repo = highlighted_row
         .and_then(|row| app.view.get(row))
         .map(|&idx| (idx, &app.repos[idx]));
 
     let Some((idx, repo)) = selected_repo else {
+        app.details_max_scroll = 0;
         let empty = Paragraph::new("  No repository selected.").block(
             Block::default()
                 .title(" Repository Inspector [Tab] ")
@@ -1441,9 +1515,10 @@ fn render_inspector(frame: &mut Frame, area: Rect, app: &StatusApp) {
         frame.render_widget(empty, area);
         return;
     };
-    // `None` until the worker reports back; a missing path never gets a worker at all.
+    // `None` until the worker reports back; a repository that cannot be read never gets
+    // a worker at all.
     let detail = app.details.get(&idx);
-    let pending = detail.is_none() && !matches!(repo.reason, SkipReason::PathMissing);
+    let pending = detail.is_none() && inspect::is_readable(repo);
 
     let mut lines = Vec::new();
 
@@ -1481,6 +1556,9 @@ fn render_inspector(frame: &mut Frame, area: Rect, app: &StatusApp) {
             Style::default().fg(color).add_modifier(Modifier::BOLD),
         ),
     ]));
+    if let Some(why) = inspect::why_not_a_candidate(repo) {
+        lines.push(field("Why", why, Color::White));
+    }
 
     lines.push(Line::from(vec![
         Span::styled(" Idle Threshold: ", Style::default().fg(Color::DarkGray)),
@@ -1519,6 +1597,25 @@ fn render_inspector(frame: &mut Frame, area: Rect, app: &StatusApp) {
                     .add_modifier(Modifier::BOLD),
             ),
         ]));
+    }
+
+    lines.push(field(
+        "Added",
+        repo.entry.added_at.format("%Y-%m-%d").to_string(),
+        Color::White,
+    ));
+    if let Some(drive) = inspect::volume_name(repo) {
+        lines.push(field("Drive", drive, Color::White));
+    }
+    if let Some(since) = repo.entry.missing_since {
+        lines.push(field(
+            "Missing Since",
+            since.format("%Y-%m-%d").to_string(),
+            Color::Yellow,
+        ));
+    }
+    if let Some(command) = inspect::restore_command(repo) {
+        lines.push(field("Restore With", command, Color::Cyan));
     }
 
     // Last Activity is one date; this shows whether that date was the tail of steady work
@@ -1561,6 +1658,17 @@ fn render_inspector(frame: &mut Frame, area: Rect, app: &StatusApp) {
         Span::styled(" Adapters: ", Style::default().fg(Color::DarkGray)),
         Span::styled(adapters_str, Style::default().fg(Color::Yellow)),
     ]));
+    for (adapter, files) in detail.map(|d| d.lockfiles.as_slice()).unwrap_or_default() {
+        if !files.is_empty() {
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("   {adapter} rebuilds from "),
+                    Style::default().fg(Color::DarkGray),
+                ),
+                Span::styled(files.join(", "), Style::default().fg(Color::White)),
+            ]));
+        }
+    }
 
     lines.push(Line::raw(""));
 
@@ -1647,17 +1755,72 @@ fn render_inspector(frame: &mut Frame, area: Rect, app: &StatusApp) {
         }
     }
 
-    let block = Block::default()
-        .title(" Repository Inspector [Tab] ")
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::Cyan));
-
     // Wrapped, because below the table the inspector gets the terminal's full width but
     // beside it only 40%, and a long path or package name was simply cut off.
-    let paragraph = Paragraph::new(lines)
-        .wrap(Wrap { trim: false })
-        .block(block);
-    frame.render_widget(paragraph, area);
+    let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
+
+    if app.details_repo != Some(idx) {
+        app.details_repo = Some(idx);
+        app.details_scroll = 0;
+    }
+    let bordered = Block::default().borders(Borders::ALL);
+    let inner = bordered.inner(area);
+    let total = wrapped_height(&paragraph, inner.width);
+    app.details_page = inner.height;
+    app.details_max_scroll = total.saturating_sub(inner.height);
+    app.details_scroll = app.details_scroll.min(app.details_max_scroll);
+
+    let more = app.details_max_scroll > 0;
+    let title = if app.details_focused {
+        " Details: ↑↓ scroll, Esc back "
+    } else if more {
+        " Repository Inspector: Tab to scroll "
+    } else {
+        " Repository Inspector [Tab] "
+    };
+    let mut block =
+        bordered
+            .title(title)
+            .border_style(Style::default().fg(if app.details_focused {
+                Color::Yellow
+            } else {
+                Color::Cyan
+            }));
+    if more {
+        let place = if app.details_scroll == app.details_max_scroll {
+            " (end) "
+        } else {
+            " more below ↓ "
+        };
+        block = block.title_bottom(Line::raw(place).right_aligned());
+    }
+    frame.render_widget(paragraph.scroll((app.details_scroll, 0)).block(block), area);
+    if more {
+        vertical_scrollbar(
+            frame,
+            area.inner(Margin {
+                horizontal: 0,
+                vertical: 1,
+            }),
+            usize::from(app.details_scroll),
+            usize::from(app.details_max_scroll),
+            usize::from(inner.height),
+        );
+    }
+}
+
+/// How many rows `paragraph` wraps to at `width`, found by drawing it off screen: ratatui
+/// only offers the count behind an unstable feature.
+fn wrapped_height(paragraph: &Paragraph, width: u16) -> u16 {
+    // Far more than any one repository's details come to.
+    const TALLEST: u16 = 400;
+    let area = Rect::new(0, 0, width, TALLEST);
+    let mut off_screen = ratatui::buffer::Buffer::empty(area);
+    paragraph.render(area, &mut off_screen);
+    (0..TALLEST)
+        .rev()
+        .find(|&y| (0..width).any(|x| off_screen[(x, y)].symbol() != " "))
+        .map_or(0, |y| y + 1)
 }
 
 // ── Plain-text fallback ──────────────────────────────────────────────────────
@@ -1732,7 +1895,9 @@ pub fn render_status_plain(repos: &[RepoStatusEntry]) {
                 Colorize::dimmed(reason_cell.as_str()).to_string()
             }
             SkipReason::PathMissing => Colorize::red(reason_cell.as_str()).to_string(),
-            SkipReason::ConfigError(_) => Colorize::yellow(reason_cell.as_str()).to_string(),
+            SkipReason::ConfigError(_) | SkipReason::UntrustedOwner => {
+                Colorize::yellow(reason_cell.as_str()).to_string()
+            }
         };
         // Green, not bold green: this figure repeats on every row, and bolding all of
         // them means none of them stands out. The bold copy is the grand total below.
@@ -2070,20 +2235,6 @@ mod tests {
     }
 
     #[test]
-    fn weeks_are_bucketed_oldest_first_and_the_window_is_strict() {
-        const WEEK: i64 = 7 * 24 * 60 * 60;
-        let now = 100 * WEEK;
-        let stamps = [
-            now,            // this week
-            now - 10,       // this week
-            now - WEEK - 1, // last week
-            now - 3 * WEEK, // outside a 3-week window
-            now + 60,       // a skewed clock in the future
-        ];
-        assert_eq!(bucket_by_week(&stamps, now, 3), vec![0, 1, 2]);
-    }
-
-    #[test]
     fn an_empty_week_is_a_dot_and_the_busiest_is_a_full_bar() {
         let line = sparkline(&[0, 1, 8, 4]);
         let chars: Vec<char> = line.chars().collect();
@@ -2092,22 +2243,6 @@ mod tests {
         assert_ne!(chars[1], '·', "one commit must not look like none");
         assert_eq!(chars[2], '█');
         assert_eq!(sparkline(&[0, 0]), "··");
-    }
-
-    #[test]
-    fn largest_entries_are_sorted_labelled_and_truncated() {
-        let dir = tempfile::tempdir().unwrap();
-        let modules = dir.path().join("node_modules");
-        std::fs::create_dir_all(modules.join("big")).unwrap();
-        std::fs::write(modules.join("big").join("a.bin"), vec![0u8; 4096]).unwrap();
-        std::fs::write(modules.join("small.txt"), vec![0u8; 10]).unwrap();
-        std::fs::write(modules.join("mid.txt"), vec![0u8; 100]).unwrap();
-
-        let dirs = vec![("node_modules".to_string(), modules)];
-        let top = largest_entries(&dirs, 2);
-        let names: Vec<&str> = top.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(names, ["node_modules/big", "node_modules/mid.txt"]);
-        assert!(top[0].1 >= 4096);
     }
 
     #[test]
@@ -2142,5 +2277,171 @@ mod tests {
     fn i_has_nothing_to_offer_on_a_missing_path() {
         let repo = entry("/code/gone", SkipReason::PathMissing, 0, 90);
         assert_eq!(ignore_toggle_for(&repo).unwrap(), None);
+    }
+
+    /// What a `width` by `height` terminal shows, one string per row.
+    fn screen(app: &mut StatusApp, width: u16, height: u16) -> String {
+        let backend = ratatui::backend::TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| render_ui(frame, app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buffer[(x, y)].symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// A long name, three adapters and every column filled: the shape that used to cut
+    /// the adapter list off beside a very wide repository column.
+    fn crowded() -> Vec<RepoStatusEntry> {
+        let mut first = entry(
+            "/code/a-repository-with-a-remarkably-long-folder-name-indeed",
+            SkipReason::Candidate,
+            5_000_000,
+            90,
+        );
+        first.adapters = vec!["cargo".into(), "npm".into(), "uv".into()];
+        first.entry.last_pruned_at = Some(chrono::Utc::now());
+        let mut all = vec![first];
+        for n in 0..40 {
+            all.push(entry(&format!("/code/r{n}"), SkipReason::Active, 10, 1));
+        }
+        all
+    }
+
+    #[test]
+    fn adapters_are_whole_or_one_arrow_away_at_common_widths() {
+        let repos = crowded();
+        for width in [100, 140, 220] {
+            for inspector in [true, false] {
+                let mut app = StatusApp::new(&repos);
+                app.show_inspector = inspector;
+                let mut seen = vec![screen(&mut app, width, 40)];
+                while app.column_offset < app.max_column_offset {
+                    assert!(
+                        seen.last().unwrap().contains("more →"),
+                        "columns are hidden at {width} and nothing says so"
+                    );
+                    app.column_offset += 1;
+                    seen.push(screen(&mut app, width, 40));
+                }
+                let table: String = seen.concat();
+                for wanted in ["cargo, npm, uv", "Status / Reason", "Bloat", "Last Pruned"] {
+                    assert!(
+                        table.contains(wanted),
+                        "{wanted} unreachable at {width}, inspector {inspector}:\n{}",
+                        seen[0]
+                    );
+                }
+                assert!(!seen.last().unwrap().contains("more →"));
+            }
+        }
+    }
+
+    #[test]
+    fn the_list_says_where_it_is_and_when_it_ends() {
+        let repos = crowded();
+        let mut app = StatusApp::new(&repos);
+        app.show_inspector = false;
+        let top = screen(&mut app, 140, 30);
+        assert!(top.contains("rows 1-"), "{top}");
+        assert!(!top.contains("(end)"), "{top}");
+
+        app.table_state.select(Some(repos.len() - 1));
+        let bottom = screen(&mut app, 140, 30);
+        assert!(bottom.contains("of 41 (end)"), "{bottom}");
+    }
+
+    #[test]
+    fn a_short_list_that_fits_has_no_scroll_marks() {
+        let repos = sample();
+        let mut app = StatusApp::new(&repos);
+        app.show_inspector = false;
+        let shown = screen(&mut app, 220, 30);
+        assert!(!shown.contains("rows 1-"), "{shown}");
+        assert!(!shown.contains("more →"), "{shown}");
+    }
+
+    #[test]
+    fn the_footer_names_the_keys_in_full_at_100_columns() {
+        let repos = sample();
+        let mut app = StatusApp::new(&repos);
+        let browse = screen(&mut app, 100, 40);
+        for wanted in [
+            "More columns",
+            "Top/bottom",
+            "Choose to prune",
+            "[q Esc Ctrl-C] Quit",
+        ] {
+            assert!(browse.contains(wanted), "{wanted} cut off:\n{browse}");
+        }
+        app.mode = ViewMode::PruneSelect;
+        let pruning = screen(&mut app, 100, 40);
+        for wanted in ["[Space] Select", "[Enter] Prune", "[q Ctrl-C] Quit"] {
+            assert!(pruning.contains(wanted), "{wanted} cut off:\n{pruning}");
+        }
+    }
+
+    #[test]
+    fn tab_scrolls_details_that_do_not_fit_and_then_hides_them() {
+        let repos = crowded();
+        let mut app = StatusApp::new(&repos);
+        let shown = screen(&mut app, 140, 24);
+        assert!(shown.contains("Tab to scroll"), "{shown}");
+
+        app.press_tab();
+        assert!(app.details_focused);
+        app.scroll_details(KeyCode::End);
+        let end = screen(&mut app, 140, 24);
+        assert!(end.contains("(end)"), "{end}");
+        assert!(end.contains("Back to the list"), "{end}");
+        assert!(!end.contains("Sort:"), "{end}");
+
+        app.press_tab();
+        assert!(!app.details_focused && !app.show_inspector);
+        app.press_tab();
+        assert!(app.show_inspector);
+    }
+
+    #[test]
+    fn the_inspector_says_why_how_to_get_it_back_and_from_what() {
+        let mut repo = entry("/code/beta", SkipReason::Active, 9_000, 1);
+        repo.entry.last_pruned_at = Some(chrono::Utc::now());
+        repo.entry.volume_id = Some("win:AB12".to_string());
+        repo.entry.volume_label = Some("Work".to_string());
+        let repos = vec![repo];
+        let mut app = StatusApp::new(&repos);
+        app.details.insert(
+            0,
+            RepoDetail {
+                lockfiles: vec![("uv".to_string(), vec!["api/uv.lock".to_string()])],
+                ..RepoDetail::default()
+            },
+        );
+        let shown = screen(&mut app, 220, 60);
+        for expected in [
+            "Why: Last activity was",
+            "Added: ",
+            "Drive: Work (win:AB12)",
+            "Restore With: devp restore",
+            "uv rebuilds from api/uv.lock",
+        ] {
+            assert!(shown.contains(expected), "missing {expected:?}:\n{shown}");
+        }
+    }
+
+    #[test]
+    fn a_terminal_with_no_room_for_both_shows_details_on_tab() {
+        let repos = sample();
+        let mut app = StatusApp::new(&repos);
+        assert!(!screen(&mut app, 90, 24).contains("Idle Threshold"));
+        app.press_tab();
+        assert!(screen(&mut app, 90, 24).contains("Idle Threshold"));
+        app.press_tab();
+        assert!(!screen(&mut app, 90, 24).contains("Idle Threshold"));
     }
 }

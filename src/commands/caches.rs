@@ -1283,7 +1283,7 @@ pub fn trim_caches(preview: bool, needs_confirmation: bool, spinner: bool) -> Op
         preview,
         needs_confirmation,
         &|| collect_from(spinner, None, &probes),
-        &clear_one,
+        &|report| clear_one_announced(spinner, report),
         &record_cache_clear,
     )
 }
@@ -2711,7 +2711,10 @@ pub fn run_clear(
     // the pass's own lock already held, so the lock is not taken in there.
     let _run_lock = crate::lock::acquire_interactive()?;
 
-    let outcomes: Vec<ClearOutcome> = reports.iter().map(clear_one).collect();
+    let outcomes: Vec<ClearOutcome> = reports
+        .iter()
+        .map(|report| clear_one_announced(!json_output, report))
+        .collect();
     // Before either output path, so both credit it. Everything above this line has
     // already returned — a dry run never reaches here, and neither does a
     // declined confirmation.
@@ -2779,6 +2782,13 @@ pub fn known_managers() -> Vec<&'static str> {
         }
     }
     names
+}
+
+/// [`clear_one`] under a waiting line: a manager's own clean command prints nothing here
+/// and can run for minutes.
+fn clear_one_announced(wanted: bool, report: &CacheReport) -> ClearOutcome {
+    let doing = format!("Clearing the {} {} cache", report.manager, report.kind);
+    output::while_waiting(wanted, doing, || clear_one(report))
 }
 
 /// Empty one cache, and measure what that actually gave back.

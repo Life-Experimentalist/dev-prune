@@ -84,18 +84,18 @@ struct Findings {
 impl Findings {
     /// A check that passed.
     fn ok(&mut self, label: &str, detail: &str) {
-        println!("  {label:<22} {} {detail}", "✓".green());
+        output::clear_of_waiting_line(|| println!("  {label:<22} {} {detail}", "✓".green()));
     }
 
     /// Something to be aware of that is not stopping anything working.
     fn warn(&mut self, label: &str, detail: &str) {
-        println!("  {label:<22} {} {detail}", "!".yellow());
+        output::clear_of_waiting_line(|| println!("  {label:<22} {} {detail}", "!".yellow()));
         self.warnings.push(format!("{label}: {detail}"));
     }
 
     /// Something that is actually broken.
     fn problem(&mut self, label: &str, detail: &str) {
-        println!("  {label:<22} {} {detail}", "✗".red());
+        output::clear_of_waiting_line(|| println!("  {label:<22} {} {detail}", "✗".red()));
         self.problems.push(format!("{label}: {detail}"));
     }
 
@@ -124,12 +124,14 @@ impl Findings {
 
     /// A fact with no verdict attached.
     fn note(&self, label: &str, detail: &str) {
-        println!("  {label:<22}   {detail}");
+        output::clear_of_waiting_line(|| println!("  {label:<22}   {detail}"));
     }
 
     fn section(&self, title: &str) {
-        println!();
-        println!("{}", title.bold());
+        output::clear_of_waiting_line(|| {
+            println!();
+            println!("{}", title.bold());
+        });
     }
 }
 
@@ -210,16 +212,39 @@ fn check_installation(fix: bool) -> Result<()> {
     output::print_header("dev-prune doctor");
     let mut f = Findings::default();
 
+    // One waiting line for the whole report, renamed as each check starts. Asking the OS
+    // scheduler and probing every package manager each take seconds on a busy machine,
+    // and the findings print as they land, so without this the report stops mid-page
+    // with nothing to say whether it is still working. The findings print through
+    // `clear_of_waiting_line`, so they land above the line instead of through it.
+    let waiting = output::Waiting::start(true, "Checking the dev-prune binary");
     check_binary(&mut f);
+    waiting.say("Checking how devp was installed");
     check_install_channel(&mut f);
+    waiting.say("Looking for other copies of devp");
     check_other_copies(&mut f);
+    waiting.say("Reading the configuration");
     let registry = check_configuration(&mut f);
     check_registry_writer(&mut f);
+    waiting.say("Asking the scheduler and Git for their hooks");
     check_integrations(&mut f, registry.as_ref());
-    check_package_managers(&mut f, registry.as_ref());
-    check_registry_health(&mut f, registry.as_ref());
+    // One scan for the two sections that need it. It sizes every registered repository,
+    // which is by far the slowest part of this command. It draws its own progress bar,
+    // and two live lines cannot share the terminal, so the waiting line steps aside.
+    drop(waiting);
+    let scan = registry
+        .as_ref()
+        .filter(|r| r.repo_count() > 0)
+        .map(scan_registry)
+        .unwrap_or_default();
+    let waiting = output::Waiting::start(true, "Asking each package manager for its version");
+    check_package_managers(&mut f, registry.as_ref(), &scan);
+    waiting.say("Checking the registry");
+    check_registry_health(&mut f, registry.as_ref(), &scan);
+    waiting.say("Checking for a newer release");
     check_release_state(&mut f, registry.as_ref());
     check_cache_limit(&mut f, registry.as_ref());
+    drop(waiting);
 
     if fix && !f.fixes.is_empty() {
         return apply_repairs(&f, registry.as_ref());
@@ -1226,13 +1251,29 @@ fn check_hook_target(f: &mut Findings, installed: &str) {
     }
 }
 
+/// Every registered repository's status, with a progress bar while it is gathered.
+fn scan_registry(registry: &Registry) -> Vec<engine::RepoStatusEntry> {
+    let active = registry
+        .repositories
+        .len()
+        .saturating_sub(registry.inactive_repos().len());
+    let bar = output::create_progress_bar("Scanning repositories", active as u64);
+    let scanned = crate::commands::status::scan_with_progress(registry, Some(&bar));
+    bar.finish_and_clear();
+    scanned
+}
+
 /// Check the package-manager binaries the registered repositories actually need.
 ///
 /// Every adapter, not just the needed ones, would report `bun: not found` on a machine
 /// with no JavaScript on it at all — a warning about a tool the user has deliberately not
 /// installed. So the list comes from what is registered, and only falls back to all eight
 /// when nothing is registered yet and there is nothing else to go on.
-fn check_package_managers(f: &mut Findings, registry: Option<&Registry>) {
+fn check_package_managers(
+    f: &mut Findings,
+    registry: Option<&Registry>,
+    entries: &[engine::RepoStatusEntry],
+) {
     f.section("Package managers");
 
     // `required` distinguishes a manager some registered repository actually depends on
@@ -1240,9 +1281,9 @@ fn check_package_managers(f: &mut Findings, registry: Option<&Registry>) {
     // with no Go project on it is noise the user cannot act on and would not want to.
     let (needed, required): (Vec<String>, bool) = match registry {
         Some(r) if r.repo_count() > 0 => {
-            let mut names: Vec<String> = engine::get_full_status(r)
-                .into_iter()
-                .flat_map(|e| e.adapters)
+            let mut names: Vec<String> = entries
+                .iter()
+                .flat_map(|e| e.adapters.iter().cloned())
                 .collect();
             names.sort();
             names.dedup();
@@ -1295,7 +1336,11 @@ fn check_package_managers(f: &mut Findings, registry: Option<&Registry>) {
     }
 }
 
-fn check_registry_health(f: &mut Findings, registry: Option<&Registry>) {
+fn check_registry_health(
+    f: &mut Findings,
+    registry: Option<&Registry>,
+    entries: &[engine::RepoStatusEntry],
+) {
     f.section("Registered repositories");
 
     let Some(registry) = registry else { return };
@@ -1304,7 +1349,6 @@ fn check_registry_health(f: &mut Findings, registry: Option<&Registry>) {
         return;
     }
 
-    let entries = engine::get_full_status(registry);
     // A note, never a warning: an unplugged backup drive is an ordinary state and
     // `devp doctor` exits 0 for it. Nothing to fix either, since the entries return to
     // normal when the drive does.
@@ -1385,7 +1429,7 @@ fn check_registry_health(f: &mut Findings, registry: Option<&Registry>) {
 
     // An unreadable `.devprune.json` *is* breakage: the file that cannot be read may be
     // the one saying `"ignore": true`, so the repository is skipped until it is fixed.
-    for entry in &entries {
+    for entry in entries {
         if let SkipReason::ConfigError(e) = &entry.reason {
             f.problem(
                 "Unreadable config",

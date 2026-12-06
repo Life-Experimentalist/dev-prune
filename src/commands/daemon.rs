@@ -14,7 +14,7 @@ use crate::output;
 /// Show daemon status.
 pub fn run_status() -> Result<()> {
     output::print_header("dev-prune daemon status");
-    let status = daemon::daemon_status()?;
+    let status = output::while_waiting(true, "Asking the scheduler", daemon::daemon_status)?;
     output::print_info(&format!("Status: {status}"));
     if matches!(status, daemon::DaemonStatus::Installed) {
         print_registration();
@@ -71,7 +71,9 @@ pub fn run_install() -> Result<()> {
     let settings = crate::config::Registry::load()
         .map(|r| r.settings)
         .unwrap_or_default();
-    daemon::install_daemon(settings.check_interval_days)?;
+    output::while_waiting(true, "Registering the scheduled pass", || {
+        daemon::install_daemon(settings.check_interval_days)
+    })?;
     output::print_success("Background daemon installed successfully");
     output::print_info(&format!(
         "dev-prune will run automatically every {} day(s), pruning repos idle for {}+ days.",
@@ -89,7 +91,11 @@ pub fn run_install() -> Result<()> {
 /// Uninstall the daemon.
 pub fn run_uninstall() -> Result<()> {
     output::print_header("dev-prune daemon uninstall");
-    daemon::uninstall_daemon()?;
+    output::while_waiting(
+        true,
+        "Removing the scheduled pass",
+        daemon::uninstall_daemon,
+    )?;
     output::print_success("Background daemon removed");
     Ok(())
 }

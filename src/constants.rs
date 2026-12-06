@@ -241,7 +241,7 @@ pub const DEFAULT_AUTO_FOLLOW_DRIVES: bool = true;
 /// Shown while `devp trust` and the configurator ask the OS about the scheduler and
 /// Git hooks, then overwritten in place. Kept here because its width is what the
 /// erase writes over, so the two must not be able to drift apart.
-pub const READING_MACHINE: &str = "Reading this machine (scheduler, Git hooks)...";
+pub const READING_MACHINE: &str = "Reading this machine (scheduler, Git hooks)";
 
 /// Default interval in days between background daemon prune runs.
 pub const DEFAULT_CHECK_INTERVAL_DAYS: u64 = 2;
@@ -1049,6 +1049,20 @@ pub const GIT_STALL_CEILING_SECS: u64 = 120;
 /// laptop left in a drawer, or a project parked over a holiday, never loses its history.
 pub const MISSING_ENTRY_GRACE_DAYS: i64 = 30;
 
+/// How long a deleted linked worktree stays listed once Git itself has stopped listing
+/// it. `git worktree remove` is a deliberate act, so a month of "Path missing" is only
+/// noise; a day still covers a tool that removes a worktree and puts it straight back.
+pub const REMOVED_WORKTREE_GRACE_DAYS: i64 = 1;
+
+/// Where a repository's Git directory keeps one record per linked worktree.
+pub const GIT_WORKTREES_DIR: &str = "worktrees";
+/// The file in a worktree record that names the worktree's `.git` pointer.
+pub const GIT_WORKTREE_GITDIR_FILE: &str = "gitdir";
+/// The file that marks a private Git directory as a worktree's. A submodule's has none.
+pub const GIT_WORKTREE_COMMONDIR_FILE: &str = "commondir";
+/// Present in every Git directory that can be read.
+pub const GIT_HEAD_FILE: &str = "HEAD";
+
 /// The most threads used to check whether registered paths still exist.
 ///
 /// One per volume, because a stat on an unreachable share can block for many seconds and
@@ -1283,3 +1297,7 @@ pub const HYPERLINK_TERMINAL_MARKERS: &[&str] = &[
 /// `TERM_PROGRAM` values of terminals that draw OSC 8 hyperlinks.
 pub const HYPERLINK_TERM_PROGRAMS: &[&str] =
     &["iTerm.app", "WezTerm", "vscode", "ghostty", "Hyper"];
+
+/// How long a wait may last before it is announced, in milliseconds. Shorter work stays
+/// quiet; anything past about half a second starts to look stuck.
+pub const WAITING_DELAY_MILLIS: u64 = 400;

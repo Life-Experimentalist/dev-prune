@@ -40,7 +40,9 @@ pub fn run(paths: &[String], dry_run: bool, auto: bool) -> Result<()> {
     // registered, the disposable and the opted-out — so the scan loop below is fed a
     // single synthetic "path" list and does no scanning of its own.
     let auto_found = if auto {
-        let found = discovery::discover(&registry)?;
+        let found = output::while_waiting(true, "Looking for unregistered repositories", || {
+            discovery::discover(&registry)
+        })?;
         output::print_info(&format!(
             "Looked for unregistered repositories in {} {}:",
             found.roots.len(),
@@ -75,7 +77,11 @@ pub fn run(paths: &[String], dry_run: bool, auto: bool) -> Result<()> {
                     "Scanning {} for Git repositories...",
                     output::clean_path(&path)
                 ));
-                let repos = scanner::scan_for_repos(&path)?;
+                let repos = output::while_waiting(
+                    true,
+                    format!("Looking through {}", output::clean_path(&path)),
+                    || scanner::scan_for_repos(&path),
+                )?;
                 total_found += repos.len();
                 Ok((path, repos))
             })
@@ -178,7 +184,11 @@ pub fn run(paths: &[String], dry_run: bool, auto: bool) -> Result<()> {
         // register repositories, which is not yet a yes to a scheduled task, and
         // stamping while the question is open would swallow the question itself.
         if crate::setup::consent_state() == crate::setup::SetupConsent::Granted {
-            if let Some(report) = crate::setup::ensure_integrations_if_enabled(&registry)
+            let integrations =
+                output::while_waiting(true, "Checking the scheduled pass and Git hooks", || {
+                    crate::setup::ensure_integrations_if_enabled(&registry)
+                });
+            if let Some(report) = integrations
                 && (report.changed_anything() || report.needs_attention())
             {
                 output::print_header("Integrations");

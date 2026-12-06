@@ -873,6 +873,26 @@ pub fn auto_setup_enabled(registry: &Registry) -> bool {
     !no_auto_setup_requested() && registry.settings.auto_setup && unattended_environment().is_none()
 }
 
+/// Whether the environment says this is a CI runner.
+pub fn on_ci_runner() -> bool {
+    // Set by GitHub Actions, GitLab CI, CircleCI, Travis, Jenkins (via pipeline), Woodpecker
+    // and most others. `CI=true` is the closest thing this space has to a standard.
+    [
+        "CI",
+        "CONTINUOUS_INTEGRATION",
+        "BUILD_NUMBER",
+        "GITHUB_ACTIONS",
+    ]
+    .into_iter()
+    .filter_map(std::env::var_os)
+    .any(|value| {
+        // `CI=false` is set explicitly by some tools to mean "not CI", and honouring
+        // the word rather than the presence is what the user plainly meant.
+        let value = value.to_string_lossy();
+        !value.is_empty() && !value.eq_ignore_ascii_case("false")
+    })
+}
+
 /// The reason this looks like a machine nobody is sitting at, if it does.
 ///
 /// `DEV_PRUNE_NO_AUTO_SETUP` and `auto_setup` are both switches you have to set *before*
@@ -886,22 +906,8 @@ pub fn auto_setup_enabled(registry: &Registry) -> bool {
 /// genuinely wants the integrations in CI can still ask in so many words with
 /// `devp setup`, which never consults this.
 pub fn unattended_environment() -> Option<&'static str> {
-    // Set by GitHub Actions, GitLab CI, CircleCI, Travis, Jenkins (via pipeline), Woodpecker
-    // and most others. `CI=true` is the closest thing this space has to a standard.
-    for var in [
-        "CI",
-        "CONTINUOUS_INTEGRATION",
-        "BUILD_NUMBER",
-        "GITHUB_ACTIONS",
-    ] {
-        if let Some(value) = std::env::var_os(var) {
-            // `CI=false` is set explicitly by some tools to mean "not CI", and honouring
-            // the word rather than the presence is what the user plainly meant.
-            let value = value.to_string_lossy();
-            if !value.is_empty() && !value.eq_ignore_ascii_case("false") {
-                return Some("this looks like a CI runner");
-            }
-        }
+    if on_ci_runner() {
+        return Some("this looks like a CI runner");
     }
 
     // Docker writes this marker into every container it builds from a Dockerfile;
@@ -1451,7 +1457,13 @@ pub fn auto_setup_if_due() {
 /// One integration pass for a machine that has already said yes, reported if it did
 /// anything.
 fn run_consented_pass(registry: &Registry) {
-    let Some(report) = ensure_integrations_if_enabled(registry) else {
+    // The scheduler and the hook shims are separate child processes, which is a few
+    // seconds of nothing on a machine that is busy or slow to answer.
+    let Some(report) =
+        output::while_waiting(true, "Setting up the scheduled pass and Git hooks", || {
+            ensure_integrations_if_enabled(registry)
+        })
+    else {
         // Suppressed. Stamp anyway, so a machine that opted out does not re-decide
         // this on every single command.
         //

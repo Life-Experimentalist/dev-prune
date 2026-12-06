@@ -327,6 +327,7 @@ fn run_targeted(args: &RunArgs<'_>, filter: &AdapterFilter, target_str: &str) ->
             .as_ref()
             .is_none_or(|r| r.settings.require_confirmation)
     {
+        let checking = output::Waiting::start(!args.daemon, "Checking what can be deleted");
         let preview = engine::prune_repo_with(
             &path,
             &PruneOptions {
@@ -334,6 +335,7 @@ fn run_targeted(args: &RunArgs<'_>, filter: &AdapterFilter, target_str: &str) ->
                 ..opts.clone()
             },
         );
+        drop(checking);
         let candidates: Vec<PruneResult> = preview
             .into_iter()
             .filter(|r| matches!(r.status, PruneStatus::SkippedDryRun))
@@ -381,7 +383,16 @@ fn run_targeted(args: &RunArgs<'_>, filter: &AdapterFilter, target_str: &str) ->
         }
     }
 
+    let working = output::Waiting::start(
+        !args.json && !args.daemon,
+        if args.dry_run {
+            "Checking what can be deleted"
+        } else {
+            "Verifying lockfiles and deleting"
+        },
+    );
     let results = engine::prune_repo_with(&path, &opts);
+    drop(working);
 
     // A directory that could not be verified or deleted is a failure of the command,
     // whichever output mode asked for it. `devp run <path>` used to exit 0 after a
@@ -654,8 +665,8 @@ pub(crate) fn report_expired_entries(expired: &[std::path::PathBuf]) {
         return;
     }
     output::print_info(&format!(
-        "Dropped {} registry {} gone or no longer a git checkout for over {} days \
-         (nothing on disk was touched): {}.",
+        "Dropped {} registry {} (gone or no longer a git checkout for over {} days, or a \
+         removed Git worktree; nothing on disk was touched): {}.",
         expired.len(),
         output::plural(expired.len(), "entry", "entries"),
         constants::MISSING_ENTRY_GRACE_DAYS,
@@ -887,7 +898,16 @@ fn run_registry(args: &RunArgs<'_>, filter: &AdapterFilter, journal: &mut Journa
     let mut left_alone: Vec<PruneResult> = Vec::new();
     let mut missing: Vec<PruneResult> = Vec::new();
     let mut orphaned: Vec<PruneResult> = Vec::new();
-    for result in engine::prune_all_with(&mut registry, &analysis) {
+    let checking = output::Waiting::start(!args.json && !args.daemon, "Checking repositories");
+    let analysed = engine::prune_all_watched(&mut registry, &analysis, &|index, total, path| {
+        checking.say(format!(
+            "Checking repository {}/{total}: {}",
+            index + 1,
+            output::folder_name(path)
+        ));
+    });
+    drop(checking);
+    for result in analysed {
         // An excepted repository leaves the pass entirely — including its failures. The
         // user said not to touch it, so a broken config in there is not this run's
         // problem and must not fail an otherwise clean exit code.
@@ -998,7 +1018,16 @@ fn run_registry(args: &RunArgs<'_>, filter: &AdapterFilter, journal: &mut Journa
         // An empty list renders as nothing in both output modes, so switching the
         // setting off is one branch here rather than a guard at every report site.
         let recommendations = if registry.settings.recommendations {
-            opt_in_recommendations(&registry, &except)
+            // A second walk of every repository, at its scan depth. Measured at 25 seconds of
+            // nothing on screen with 160 repositories and three of 120,000 files.
+            output::while_waiting(
+                !args.json && !args.daemon,
+                format!(
+                    "Looking for adapters that are switched off in {} repositories",
+                    registry.repo_count()
+                ),
+                || opt_in_recommendations(&registry, &except),
+            )
         } else {
             Vec::new()
         };
@@ -1088,7 +1117,7 @@ fn run_registry(args: &RunArgs<'_>, filter: &AdapterFilter, journal: &mut Journa
     let total_reclaimable: u64 = candidates.iter().map(|c| c.size_freed).sum();
 
     if !args.json {
-        report_binaries(&candidates);
+        report_binaries(&candidates, !args.daemon);
         report_candidates(&candidates);
         output::print_info(&i18n::tf(
             "run.reclaimable",
@@ -1203,7 +1232,7 @@ fn run_registry(args: &RunArgs<'_>, filter: &AdapterFilter, journal: &mut Journa
     let pass_at = chrono::Utc::now();
     let trigger = crate::history::Trigger::for_run(args.daemon);
 
-    for (repo_path, dirs) in &selection {
+    for (index, (repo_path, dirs)) in selection.iter().enumerate() {
         let recorded_before = pruned_dirs.len();
         // The idle check runs again here, not just at analysis: the selector can sit
         // open for hours, and a repository someone started working in between analysis
@@ -1214,6 +1243,15 @@ fn run_registry(args: &RunArgs<'_>, filter: &AdapterFilter, journal: &mut Journa
             .get(repo_path)
             .and_then(|e| e.override_idle_days)
             .unwrap_or(registry.settings.idle_days);
+        let working = output::Waiting::start(
+            !args.json && !args.daemon,
+            format!(
+                "Verifying and pruning {} ({}/{})",
+                output::folder_name(repo_path),
+                index + 1,
+                selection.len()
+            ),
+        );
         let single_results = engine::prune_repo_with(
             repo_path,
             &PruneOptions {
@@ -1245,6 +1283,7 @@ fn run_registry(args: &RunArgs<'_>, filter: &AdapterFilter, journal: &mut Journa
                 }
             }
         }
+        drop(working);
         for result in single_results {
             journal_result(journal, &registry, &result);
             if matches!(result.status, PruneStatus::Pruned) {
@@ -1858,9 +1897,14 @@ fn fail_if_blocked(blocked: &[PruneResult]) -> Result<()> {
 }
 
 /// Report which ecosystem binaries the pass will need and whether they are present.
-fn report_binaries(candidates: &[PruneResult]) {
+fn report_binaries(candidates: &[PruneResult], show_progress: bool) {
     let adapter_names: Vec<String> = candidates.iter().map(|c| c.adapter_name.clone()).collect();
-    let binary_statuses = adapters::scan_required_binaries(&adapter_names);
+    // Every package manager is asked for its version before the first line is printed.
+    let binary_statuses = output::while_waiting(
+        show_progress,
+        "Asking each package manager for its version",
+        || adapters::scan_required_binaries(&adapter_names),
+    );
     if binary_statuses.is_empty() {
         return;
     }
@@ -1966,21 +2010,27 @@ fn run_explain(args: &RunArgs<'_>, filter: &AdapterFilter) -> Result<()> {
             })
             .unwrap_or(constants::DEFAULT_IDLE_DAYS);
         let floor = resolve_min_size(args, registry.as_ref());
-        let results = engine::prune_repo_with(
-            &path,
-            &PruneOptions {
-                idle_days,
-                dry_run: true,
-                force: args.force,
-                only_dirs: None,
-                adapters: filter.clone(),
-                min_size_bytes: 0,
-                scan_depth: resolve_scan_depth(registry.as_ref()),
-                allow_manifest_rewrite: resolve_manifest_rewrite(registry.as_ref()),
-                command_timeout_secs: resolve_command_timeout(registry.as_ref()),
-                build_idle_days: resolve_build_idle_days(registry.as_ref()),
-                adapter_idle_days: resolve_adapter_idle_days(registry.as_ref()),
-                expected_volume: None, // a dry-run explanation deletes nothing
+        let results = output::while_waiting(
+            !args.json && !args.daemon,
+            "Checking what can be deleted",
+            || {
+                engine::prune_repo_with(
+                    &path,
+                    &PruneOptions {
+                        idle_days,
+                        dry_run: true,
+                        force: args.force,
+                        only_dirs: None,
+                        adapters: filter.clone(),
+                        min_size_bytes: 0,
+                        scan_depth: resolve_scan_depth(registry.as_ref()),
+                        allow_manifest_rewrite: resolve_manifest_rewrite(registry.as_ref()),
+                        command_timeout_secs: resolve_command_timeout(registry.as_ref()),
+                        build_idle_days: resolve_build_idle_days(registry.as_ref()),
+                        adapter_idle_days: resolve_adapter_idle_days(registry.as_ref()),
+                        expected_volume: None, // a dry-run explanation deletes nothing
+                    },
+                )
             },
         );
         let refs: Vec<&PruneResult> = results.iter().collect();
@@ -2011,7 +2061,19 @@ fn run_explain(args: &RunArgs<'_>, filter: &AdapterFilter) -> Result<()> {
         adapter_idle_days: resolve_adapter_idle_days(Some(&registry)),
         expected_volume: None, // set per repository by the registry pass
     };
-    let results = engine::prune_all_with(&mut registry, &analysis);
+    // Names the repository in hand, so one with 100,000 files reads as slow rather than stuck.
+    let checking = output::Waiting::start(
+        !args.json && !args.daemon,
+        format!("Checking {} repositories", registry.repo_count()),
+    );
+    let results = engine::prune_all_watched(&mut registry, &analysis, &|index, total, path| {
+        checking.say(format!(
+            "Checking repository {}/{total}: {}",
+            index + 1,
+            output::folder_name(path)
+        ));
+    });
+    drop(checking);
 
     let mut by_repo: std::collections::HashMap<&Path, Vec<&PruneResult>> =
         std::collections::HashMap::new();

@@ -15,6 +15,7 @@ pub mod engine;
 pub mod help;
 pub mod history;
 pub mod i18n;
+pub mod inspect;
 pub mod installs;
 pub mod json;
 pub mod links;

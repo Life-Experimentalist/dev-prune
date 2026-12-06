@@ -1283,6 +1283,25 @@ pub fn prune_all_with_volumes(
     opts: &PruneOptions,
     view: &dyn VolumeView,
 ) -> Vec<PruneResult> {
+    prune_all_reporting(registry, opts, view, &|_, _, _| {})
+}
+
+/// [`prune_all_with`] calling `on_repo(index, total, path)` as it reaches each
+/// repository, so a caller can say which one a long pass is on.
+pub fn prune_all_watched(
+    registry: &mut Registry,
+    opts: &PruneOptions,
+    on_repo: &dyn Fn(usize, usize, &Path),
+) -> Vec<PruneResult> {
+    prune_all_reporting(registry, opts, &SystemVolumes, on_repo)
+}
+
+fn prune_all_reporting(
+    registry: &mut Registry,
+    opts: &PruneOptions,
+    view: &dyn VolumeView,
+    on_repo: &dyn Fn(usize, usize, &Path),
+) -> Vec<PruneResult> {
     let mut all_results = Vec::new();
     let inactive = registry.inactive_repos_with(view);
 
@@ -1309,7 +1328,9 @@ pub fn prune_all_with_volumes(
         .collect();
     repos.sort_by(|a, b| a.0.cmp(&b.0));
 
-    for (path, idle_days, enabled, volume_id) in repos {
+    let total = repos.len();
+    for (index, (path, idle_days, enabled, volume_id)) in repos.into_iter().enumerate() {
+        on_repo(index, total, &path);
         if !enabled {
             all_results.push(PruneResult {
                 repo_path: path.clone(),
@@ -1372,6 +1393,17 @@ pub fn restore_project_to_depth(
     global_depth: usize,
     timeout: std::time::Duration,
 ) -> Result<Vec<(String, Result<()>)>> {
+    restore_project_watched(project_path, global_depth, timeout, |_| ())
+}
+
+/// [`restore_project_to_depth`] holding whatever `watch` returns for each reinstall, so a
+/// caller can show that one is running: the manager's own output is captured.
+pub fn restore_project_watched<G>(
+    project_path: &Path,
+    global_depth: usize,
+    timeout: std::time::Duration,
+    watch: impl Fn(&str) -> G,
+) -> Result<Vec<(String, Result<()>)>> {
     let depth = workspace::resolve_depth(project_path, global_depth);
     let projects = workspace::discover_to_depth(project_path, depth);
 
@@ -1390,7 +1422,10 @@ pub fn restore_project_to_depth(
             } else {
                 format!("{} ({})", adapter.name(), project.relative)
             };
-            results.push((label, adapter.restore(&project.path, timeout)));
+            let watching = watch(&label);
+            let result = adapter.restore(&project.path, timeout);
+            drop(watching);
+            results.push((label, result));
         }
     }
 
@@ -1448,6 +1483,17 @@ pub fn restore_deleted(
     global_depth: usize,
     timeout: std::time::Duration,
 ) -> Vec<RestoreOutcome> {
+    restore_deleted_watched(repo_path, deleted, global_depth, timeout, |_| ())
+}
+
+/// [`restore_deleted`] holding whatever `watch` returns for each directory's rebuild.
+pub fn restore_deleted_watched<G>(
+    repo_path: &Path,
+    deleted: &[crate::config::PrunedDir],
+    global_depth: usize,
+    timeout: std::time::Duration,
+    watch: impl Fn(&str) -> G,
+) -> Vec<RestoreOutcome> {
     let depth = workspace::resolve_depth(repo_path, global_depth);
     let projects = workspace::discover_to_depth(repo_path, depth);
 
@@ -1478,8 +1524,10 @@ pub fn restore_deleted(
             .find(|(_, a)| a.name() == adapter_name);
 
         if let Some((project, adapter)) = found {
+            let watching = watch(bloat_label);
             let started = std::time::Instant::now();
             let result = adapter.restore_named(&project.path, dir_name, runtime, timeout);
+            drop(watching);
             results.push(timed(result, started));
             continue;
         }
@@ -1499,8 +1547,10 @@ pub fn restore_deleted(
             .find(|a| a.name() == adapter_name);
         match recorded {
             Some(adapter) if project_dir.is_dir() => {
+                let watching = watch(bloat_label);
                 let started = std::time::Instant::now();
                 let result = adapter.restore_named(&project_dir, dir_name, runtime, timeout);
+                drop(watching);
                 results.push(timed(result, started));
             }
             _ => results.push(timed(
@@ -1533,6 +1583,8 @@ pub enum SkipReason {
     PathMissing,
     /// `.devprune.json` exists but does not parse, so nothing about this repo is known.
     ConfigError(String),
+    /// Git refuses to read the repository because another account owns the directory.
+    UntrustedOwner,
 }
 
 impl std::fmt::Display for SkipReason {
@@ -1544,6 +1596,7 @@ impl std::fmt::Display for SkipReason {
             SkipReason::NoBloat => write!(f, "No bloat found"),
             SkipReason::PathMissing => write!(f, "Path missing"),
             SkipReason::ConfigError(_) => write!(f, "Unreadable .devprune.json"),
+            SkipReason::UntrustedOwner => write!(f, "Blocked by Git (owner)"),
         }
     }
 }
@@ -1655,7 +1708,26 @@ fn status_for_repo(registry: &Registry, path: &Path, reg_entry: &RepoEntry) -> R
     // they used to be computed separately, from different rules, so a repo with
     // uncommitted edits was correctly held back as "Active" while the column next
     // to it showed the last *commit*, months earlier.
-    let activity = git::get_last_activity(path).ok().flatten();
+    let activity = match git::get_last_activity(path) {
+        Ok(activity) => activity,
+        // A refusal is not an empty history. Read as one, it made the repository look
+        // idle and listed it as a candidate that `devp run` then declined to touch.
+        Err(e) if is_ownership_refusal(&e) => {
+            return RepoStatusEntry {
+                path: path.to_path_buf(),
+                entry: reg_entry.clone(),
+                reason: SkipReason::UntrustedOwner,
+                adapters: Vec::new(),
+                bloat_dirs: Vec::new(),
+                reclaimable_by_adapter: Vec::new(),
+                reclaimable_bytes: 0,
+                last_activity: None,
+                idle_days,
+                tools: crate::tools::scan(path),
+            };
+        }
+        Err(_) => None,
+    };
     let activity_time = to_utc(activity);
     let is_idle = git::is_idle_at(activity, idle_days);
 
@@ -1725,6 +1797,12 @@ fn status_for_repo(registry: &Registry, path: &Path, reg_entry: &RepoEntry) -> R
         idle_days: lowest_unmet_window.unwrap_or(idle_days),
         tools: crate::tools::scan(path),
     }
+}
+
+fn is_ownership_refusal(error: &anyhow::Error) -> bool {
+    format!("{error:#}")
+        .to_lowercase()
+        .contains(constants::GIT_DUBIOUS_OWNERSHIP)
 }
 
 /// How many threads the status scan should use for `total` repositories.
