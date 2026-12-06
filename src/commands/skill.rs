@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::config::Registry;
 use crate::output;
+use crate::skillpack::{self, BUNDLED, Mode, RootState, Synced};
 
 pub const EMBEDDED_SKILL_MD: &str = include_str!("../../.agents/skills/dev-prune/SKILL.md");
 
@@ -295,6 +296,20 @@ impl AgentEditor {
     }
 }
 
+/// The editors whose rules file in `repo` was written by an earlier devp: their label, the
+/// file, and the `--agent` value that rewrites it.
+///
+/// Read-only on purpose. These files live in the repository and are usually committed, so
+/// they belong to the team and are rewritten only when someone types the command, which is
+/// why `devp doctor` reports them rather than repairing them.
+pub(crate) fn stale_rules(repo: &Path) -> Vec<(&'static str, &'static str, String)> {
+    AgentEditor::value_variants()
+        .iter()
+        .filter(|editor| matches!(editor.rules_state(repo), RulesState::Stale))
+        .map(|editor| (editor.label(), editor.target().0, editor.flag_value()))
+        .collect()
+}
+
 /// Which onboarding prompt `--prompt` prints on its own, with no header or fence — so
 /// it is pipeable straight into a clipboard tool or a file.
 #[derive(clap::ValueEnum, Clone, Copy, Debug)]
@@ -457,6 +472,15 @@ pub fn run(
     match crate::setup::ensure_agent_skills() {
         crate::setup::Outcome::Installed | crate::setup::Outcome::AlreadyPresent => {
             for root in &agent_roots {
+                if let RootState::Newer(v) = skillpack::state(root, BUNDLED) {
+                    output::print_info(&format!(
+                        "The skill at `{}` is from dev-prune {v}, newer than this {}, so it \
+                         was left as it is.",
+                        output::clean_path(root.join("SKILL.md")),
+                        BUNDLED.version
+                    ));
+                    continue;
+                }
                 output::print_success(&format!(
                     "Skill installed for your AI agent at `{}`",
                     output::clean_path(root.join("SKILL.md"))
@@ -504,18 +528,28 @@ fn skill_md_path() -> Result<PathBuf> {
         .join("SKILL.md"))
 }
 
-/// Writes SKILL.md into the config directory and returns its cleaned display path.
+/// Writes the skill (`SKILL.md` and `references/`) into the config directory and returns
+/// the cleaned display path of `SKILL.md`.
 ///
 /// The export is the command's one job — claiming success over a swallowed write
-/// error would leave the user pointing an agent at a file that is not there.
+/// error would leave the user pointing an agent at a file that is not there. Even an
+/// explicit run does not downgrade: when a newer devp already put its skill here, this
+/// older one says so and leaves it, because the next run of the newer one would only
+/// put it back.
 fn export_skill_md() -> Result<String> {
     let target = skill_md_path()?;
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("could not create {}", output::clean_path(parent)))?;
+    let root = target
+        .parent()
+        .context("SKILL.md has no parent directory")?;
+    match skillpack::sync_root(root, BUNDLED, Mode::Install) {
+        Synced::Failed(why) => anyhow::bail!(why),
+        Synced::Newer(v) => output::print_info(&format!(
+            "The skill in {} is from dev-prune {v}, newer than this {}, so it was left as it is.",
+            output::clean_path(root),
+            BUNDLED.version
+        )),
+        Synced::Absent | Synced::Current | Synced::Updated => {}
     }
-    fs::write(&target, EMBEDDED_SKILL_MD)
-        .with_context(|| format!("could not write {}", output::clean_path(&target)))?;
     Ok(output::clean_path(&target))
 }
 

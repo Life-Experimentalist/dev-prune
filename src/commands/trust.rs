@@ -1005,7 +1005,7 @@ fn read_identity(path: &std::path::Path) -> (Option<String>, Option<String>) {
 }
 
 /// Lower-case hex SHA-256 of bytes already in hand.
-fn sha256_of_bytes(bytes: &[u8]) -> String {
+pub(crate) fn sha256_of_bytes(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     use std::fmt::Write as _;
 

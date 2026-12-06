@@ -14,6 +14,7 @@ use crate::config::Registry;
 use crate::daemon;
 use crate::output;
 use crate::setup;
+use crate::skillpack::RootState;
 
 pub fn run(status_only: bool) -> Result<()> {
     if status_only {
@@ -121,14 +122,15 @@ fn run_status() -> Result<()> {
         println!("  AI agent skills:       no AI agent detected");
     } else {
         for root in &agent_roots {
+            let state = match crate::skillpack::state(root, crate::skillpack::BUNDLED) {
+                RootState::Missing => "not installed".to_string(),
+                RootState::Current => "installed".to_string(),
+                RootState::Stale(_) => "out of date, `devp skill` refreshes it".to_string(),
+                RootState::Newer(v) => format!("installed, from a newer dev-prune {v}"),
+            };
             println!(
-                "  AI agent skills:       {} ({})",
-                output::clean_path(root),
-                if root.join("SKILL.md").is_file() {
-                    "installed"
-                } else {
-                    "not installed"
-                }
+                "  AI agent skills:       {} ({state})",
+                output::clean_path(root)
             );
         }
     }

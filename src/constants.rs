@@ -834,6 +834,24 @@ pub const CLAUDE_HOME_DIR: &str = ".claude";
 /// Subdirectory of an agent's home where Agent Skills live, one directory per skill.
 pub const AGENT_SKILLS_SUBDIR: &str = "skills";
 
+/// The skill's entry file, in the config directory and in every agent's skill directory.
+pub const SKILL_FILE_NAME: &str = "SKILL.md";
+
+/// What dev-prune last wrote into a skill directory: its version and each file's SHA-256.
+///
+/// It is how a later release tells a file it wrote (safe to remove once the layout drops
+/// it) from one the user put there (never touched).
+pub const SKILL_MANIFEST_FILENAME: &str = "skill-manifest.json";
+
+/// Bumped only when a reader of the manifest would have to change.
+pub const SKILL_MANIFEST_SCHEMA: u32 = 1;
+
+/// Overrides the home directory used to find agent skill directories.
+///
+/// `dirs::home_dir` ignores `HOME` and `USERPROFILE` on Windows, so a test that wants an
+/// agent root somewhere disposable has no other way to say so. Read nowhere else.
+pub const ENV_HOME_OVERRIDE: &str = "DEV_PRUNE_HOME";
+
 /// Marketplace identifier (`publisher.name`) of the VS Code extension, as understood
 /// by `code --install-extension`.
 pub const VSCODE_EXTENSION_ID: &str = "VKrishna04.dev-prune";

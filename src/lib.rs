@@ -28,6 +28,7 @@ pub mod receipt;
 pub mod scanner;
 pub mod scheduler_log;
 pub mod setup;
+pub mod skillpack;
 pub mod spawn;
 pub mod tools;
 pub mod tui;
@@ -944,6 +945,18 @@ fn auto_setup_allowed(args: &[String]) -> bool {
             .any(|a| a == "--quiet" || a == "--daemon" || a == "--json")
 }
 
+/// Whether this invocation may refresh an installed AI skill.
+///
+/// Broader than [`auto_setup_allowed`] on purpose: the scheduler and a terminal-less run
+/// are exactly how devp executes on a machine that never sees the setup pass, and an old
+/// skill there would never be replaced. It is narrower in the two places a promise is
+/// made. `--json` documents that `status` and `stats` change nothing, and `--quiet` is
+/// the Git hook inside someone's commit. `uninstall` is removing the skill, not tending it.
+fn skill_maintenance_allowed(args: &[String]) -> bool {
+    args.get(1).map(String::as_str) != Some("uninstall")
+        && !args.iter().any(|a| a == "--quiet" || a == "--json")
+}
+
 /// Run the CLI application.
 pub fn run_cli() {
     restore_sigpipe();
@@ -972,7 +985,7 @@ pub fn run_cli() {
         // It can ask a question, which has to reach the terminal and not the page.
         pager::paused(setup::auto_setup_if_due);
     }
-    let cli = match Cli::try_parse_from(args) {
+    let cli = match Cli::try_parse_from(args.clone()) {
         Ok(cli) => cli,
         Err(e) => {
             // `--help` is printed by clap, which decides on colour by asking whether
@@ -990,6 +1003,9 @@ pub fn run_cli() {
             e.exit()
         }
     };
+    if skill_maintenance_allowed(&args) {
+        setup::maintain_installed();
+    }
 
     // After parsing, so `--version` and `--help` never pay for it, and before anything
     // is printed, because every heading past this line is drawn in whatever it settles
@@ -1241,7 +1257,7 @@ pub fn run_cli() {
 
 #[cfg(test)]
 mod tests {
-    use super::auto_setup_allowed;
+    use super::{auto_setup_allowed, skill_maintenance_allowed};
 
     fn args(rest: &[&str]) -> Vec<String> {
         std::iter::once("devp")
@@ -1269,5 +1285,18 @@ mod tests {
         assert!(!auto_setup_allowed(&args(&["installs"])));
         assert!(!auto_setup_allowed(&args(&["installs", "clean"])));
         assert!(!auto_setup_allowed(&args(&["setup"])));
+    }
+
+    #[test]
+    fn skill_maintenance_runs_for_the_scheduler_but_not_where_a_promise_is_made() {
+        // The scheduler and a bare script are the only way devp runs on some machines.
+        assert!(skill_maintenance_allowed(&args(&["run", "--daemon"])));
+        assert!(skill_maintenance_allowed(&args(&["status"])));
+        assert!(skill_maintenance_allowed(&args(&["setup"])));
+        // `status --json` writes nothing, the hook runs inside a commit, and
+        // `uninstall` is removing the skill.
+        assert!(!skill_maintenance_allowed(&args(&["status", "--json"])));
+        assert!(!skill_maintenance_allowed(&args(&["link", ".", "--quiet"])));
+        assert!(!skill_maintenance_allowed(&args(&["uninstall", "--deep"])));
     }
 }

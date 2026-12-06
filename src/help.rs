@@ -769,11 +769,14 @@ EXAMPLES:
   devp install --channel cargo --yes        Skip the confirmation prompt";
 
 pub const SKILL_LONG: &str = "\
-Teach your AI assistant this tool. Exports SKILL.md — the full agent-facing manual: \
-every command, the JSON contracts, the safety invariants, the troubleshooting tree — \
+Teach your AI assistant this tool. Exports the skill, a short SKILL.md for everyday use \
+plus a `references/` folder the agent opens only when it needs the full detail (every \
+command, the JSON contracts, the safety invariants, the troubleshooting tree), \
 into the config directory, installs it into any detected agent skills directory \
 (`~/.claude/skills/dev-prune/`, the same install `devp setup` performs), and prints \
-ready-to-copy onboarding prompts for whichever assistant you use. `--prompt <workspace|agent>` \
+ready-to-copy onboarding prompts for whichever assistant you use. The skill carries a \
+version and devp keeps every installed copy current on its own after an upgrade; it \
+never replaces a newer skill with an older devp's. `--prompt <workspace|agent>` \
 prints just one of those prompts on its own, bare, for scripting or piping; add \
 `--copy` to send it straight to the clipboard instead of stdout.
 
