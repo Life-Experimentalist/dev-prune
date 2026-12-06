@@ -168,6 +168,16 @@ Debian, Ubuntu, Fedora, RHEL, Arch, NixOS and Alpine.
 
 ## Commands
 
+Long output opens in a pager, on a terminal only: it starts at the top, shows a scrollbar
+and "More below" or "End", and takes `j`/`k`/`Down`/`Up`/`Enter` by line, `Space`/`PageDown`/`f`
+and `b`/`PageUp` by page, `g`/`Home` and `G`/`End` for the ends, and `q`/`Esc`/`Ctrl-C` to
+leave. It covers help, `history`, `scores`, `stats`, `man`, `doctor`, `trust`, `caches`,
+`installs`, `setup --status`, `run --dry-run`, `config show` and `config recommended`.
+`DEV_PRUNE_NO_TUI=1` turns it off, and `--json`, `--quiet`, `--daemon` and `--yes` are never
+paged. `devp status` has its own scrollable dashboard. Links in terminal output are real
+hyperlinks only on terminals known to draw them: `FORCE_HYPERLINK=0` turns them off and any
+other value turns them on.
+
 - `devp init [PATHS]` — crawl for Git repositories and register them, then run the setup
   pass. `devp init --auto` works the paths out instead of being told them and `PATHS` is
   ignored: the parent directory of every repository already registered (the source that
@@ -202,8 +212,12 @@ Debian, Ubuntu, Fedora, RHEL, Arch, NixOS and Alpine.
   paths and adapter names; all three change only what is shown, never the totals. `Tab`
   hides or shows the inspector pane: the selected repository's per-directory sizes, a
   26-week commit sparkline and the largest entries inside its bloat, beside the table at
-  110 columns or wider and below it on a narrower terminal at least 34 rows tall. `i` asks,
-  then toggles `ignore` in the repository's `.devprune.json`. `--top N` lists only the N repositories with the most reclaimable
+  110 columns or wider and below it on a narrower terminal at least 34 rows tall. It also
+  says why a prune would leave the repository alone, lists the lockfiles found, the drive it
+  is on and the command that restores it. Each column is shown whole or not at all, so
+  `Left` and `Right` scroll sideways to the Status, Adapters, Bloat, Last Activity and Last
+  Pruned columns that do not fit, and the frame says how many are hidden each way.
+  `i` asks, then toggles `ignore` in the repository's `.devprune.json`. `--top N` lists only the N repositories with the most reclaimable
   space; the totals above the table still cover every registered repository. Above the
   table, once this machine has timed a restore with `devp restore --last-run`, `status`
   also estimates how long putting everything back would take, split by adapter; the
@@ -269,7 +283,9 @@ Debian, Ubuntu, Fedora, RHEL, Arch, NixOS and Alpine.
   their in-repository `bin/`+`obj/` and CMake `build/` trees, like Cargo `target/`,
   Maven `target/` and Gradle `build/`+`.gradle/`, are deletable only through the
   opt-in adapters below, each of which proves the build tool wrote the tree before
-  claiming it. `devp config set cache_max_gb default=10`
+  claiming it. `devp caches` ends with a suggestion, naming the manager and the exact
+  command, for any manager dev-prune can empty that holds over 20 GiB with no cap.
+  `devp config set cache_max_gb default=10`
   writes down how big is too big, in gibibytes (GiB, the unit the report
   prints), for every manager at once, and a manager past its cap
   is marked in the report — measured against the manager's whole footprint, so cargo's
@@ -441,7 +457,9 @@ Debian, Ubuntu, Fedora, RHEL, Arch, NixOS and Alpine.
   `--fix-ownership` is the one exception: it adds every registered repository Git
   currently refuses to read — the "detected dubious ownership" refusal, routine after a
   Windows reinstall or a restored backup — to the global `safe.directory` list, after
-  printing the full list and asking; `--yes` answers that for a script. It matters
+  printing the full list and asking (the default answer is No); `--yes` answers that for a
+  script. It is also offered by `doctor --fix`, `setup` and an interactive `run`, and never
+  from the scheduler, a pipe, `--json`, `--dry-run` or CI. It matters
   because dev-prune dates a repository by its last commit, so one Git will not read has
   no known age and is never pruned
 - `devp restore [PATH]` — reinstall dependencies for every project in a tree;
@@ -457,17 +475,20 @@ Debian, Ubuntu, Fedora, RHEL, Arch, NixOS and Alpine.
   as drift by plain `doctor` first: the scheduled task runs that file, so a copy behind
   the running release silently runs old code every night), hooks or a
   scheduler entry pointing at a binary that no longer exists, a drifted hook chain, a
-  missing `SKILL.md` export, registry entries whose repository is gone. Each repair is
+  missing or edited skill export, a schedule that has drifted from `check_interval_days`,
+  registry entries whose repository is gone. Plain `doctor` also reports the last
+  scheduled pass and, with a repository path, what that pass did with it. Each repair is
   the corresponding setup pass re-run, so it can never do more than `devp setup` would,
   and it never performs a first-time install
 - `devp config …` — global settings, per-repo config, scheduler, hooks, file-manager icons;
   `devp config wizard` walks every setting and runs itself on the first install;
-  `devp config recommended [--with-cautious]` applies the recommended tier in one
-  non-interactive command
+  `devp config recommended [--with-cautious] [--detected]` applies the recommended tier in
+  one non-interactive command; `--detected` turns on only the build adapters whose tools
+  the registered repositories use and lists the rest as left off
 - `devp setup [--status]` — install any missing integration; `--status` only reports
 - `devp skill [--agent <editor> | --detected] [--prompt <workspace|agent>] [--copy] [--rules-file <path>]`
-  — export `SKILL.md` and install it into a detected agent skills directory
-  (`~/.claude/skills/dev-prune/`); prints onboarding prompts for whichever assistant you
+  exports `SKILL.md` and its `references/` folder and installs them into a detected agent
+  skills directory (`~/.claude/skills/dev-prune/`); prints onboarding prompts for whichever assistant you
   use, and ends with a read-only detection report: every editor whose traces are on the
   machine (home-directory footprint, installed VS Code-family extension) or in the
   repository, its rules state here, and the command that writes them. `--prompt` prints
@@ -838,7 +859,7 @@ which are off because of what their directories cost to rebuild rather than beca
 anyone dislikes them.
 
 `cache_max_gb` is a per-manager ceiling in gibibytes (GiB, the unit the report
-prints), written `default=10,npm=4`. It is
+prints), written `default=10,npm=4` (`5`, `5G` and `5GB` all read as 5). It is
 keyed by the names `devp caches clear` takes — `npm`, `pnpm`, `uv`, `pip`, `cargo`,
 `go`, `nuget` and the rest — not by adapter name, because the two lists overlap
 without either containing the other. `default` is the extra key: it covers every
@@ -957,7 +978,11 @@ Add `--json` to `run`, `status`, `stats`, `history`, `trust` or `caches` for a v
 (`schema` 1, additive changes only within a major version). Highlights:
 
 - `devp status --json` — per-repository totals, per-directory sizes, and status
-  (candidate / active / ignored / no_bloat / path_missing / config_error). `totals.restore_estimate`
+  (candidate / active / ignored / no_bloat / path_missing / config_error / untrusted_owner).
+  Each repository also carries `why_not_candidate`, `restore_command`, `identity`,
+  `volume` (`id`, `label`), `missing_since`, `lockfiles` (`adapter`, `files`),
+  `commits_per_week`, and `largest` (`name`, `bytes`), and the document carries
+  `last_scheduled_pass` once an unattended pass has been recorded. `totals.restore_estimate`
   and each repository's `restore_estimate_secs` are null until a restore has been timed
   on that machine. Each repository's `tools` array reports graphify's `graphify-out/`
   and understand-anything's `.understand-anything/` when either sits at its root, size
@@ -966,14 +991,17 @@ Add `--json` to `run`, `status`, `stats`, `history`, `trust` or `caches` for a v
 - `devp run --json` — one result per repository × directory with the action taken or
   the refusal reason; refusals include the exact fix command where one exists
   (e.g. the lockfile-repair command for that ecosystem). `size_freed` counts only bytes
-  deletion actually returns; `shared_bytes` is what hardlinked stores keep.
+  deletion actually returns; `shared_bytes` is what hardlinked stores keep. When Git
+  refuses to read repositories, a `git_ownership` object lists them (`paths`,
+  `fix_command`, `needs_consent`).
 - Exit codes carry meaning (see above), so scripting on them is supported.
 
 For AI coding assistants there is a dedicated skill file:
 `devp skill` exports it locally, and the canonical copy is
 https://github.com/Life-Experimentalist/dev-prune/blob/main/.agents/skills/dev-prune/SKILL.md
-— a task-to-command table (including "is this safe?" answers), the JSON field
-reference, and the failure playbook. Agents should prefer `--json` over parsing the
+It is a lean `SKILL.md` with a task-to-command table (including "is this safe?" answers),
+plus a `references/` folder holding the JSON field reference and the failure playbook,
+opened only when a question needs them. Agents should prefer `--json` over parsing the
 human report, use `--dry-run` before a destructive suggestion, and never suggest
 `--ignore-idle` without asking the user first.
 
@@ -1005,6 +1033,19 @@ registered, and being registered still only means being considered, not pruned.
 off with `auto_setup`/`auto_hooks`/`auto_hooks_chain`/`auto_daemon`/`auto_discover`, or
 `DEV_PRUNE_NO_AUTO_SETUP=1` in the environment, which switches off all five at once. Everything the setup pass writes lives
 under your own config and data directories and is removed by `devp uninstall`.
+
+The installed skill is versioned with the crate: setup and the first command after an
+upgrade bring it forward, repair a missing or edited file, and remove a file an older
+release shipped only when `skill-manifest.json` lists it and its hash still matches. A
+newer skill is never replaced by an older devp. The scheduler entry carries a description
+and a working directory (and the author, on Windows), and `devp config set
+check_interval_days <n>` updates the real schedule; `devp setup` and `devp doctor --fix`
+repair an entry that has drifted. Each scheduled pass writes `scheduler.log` (rotating into
+`scheduler.log.1` at 512 KiB) and `last-scheduled-pass.json` in the config directory, and
+`devp daemon status` and `devp doctor` print the last pass and what failed. A manual
+`devp run` writes neither. After a `devp run` or `devp caches clear` that freed space, on a
+terminal, devp prints one line asking for a GitHub star, once per machine, unless
+`recommendations` is false.
 
 ## Docs
 
