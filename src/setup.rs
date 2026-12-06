@@ -22,11 +22,11 @@ use std::path::PathBuf;
 use anyhow::Result;
 
 use crate::commands::hook::{self, HookState};
-use crate::commands::skill::EMBEDDED_SKILL_MD;
 use crate::config::Registry;
 use crate::constants;
 use crate::daemon;
 use crate::output;
+use crate::skillpack::{self, BUNDLED, Mode, RootState, Synced};
 
 /// File in the config directory recording the version whose last integration pass
 /// completed. A missing or older stamp is what triggers the automatic pass, so a fresh
@@ -478,40 +478,45 @@ pub(crate) fn same_contents(a: &std::path::Path, b: &std::path::Path) -> bool {
 
 /// Path that `devp skill` and this module export `SKILL.md` to.
 pub fn skill_path() -> Result<PathBuf> {
-    Ok(Registry::config_dir()?.join("SKILL.md"))
+    Ok(Registry::config_dir()?.join(constants::SKILL_FILE_NAME))
 }
 
-/// Export the bundled `SKILL.md` so AI assistants have something to read.
+/// Translate one root's sync into the setup report's vocabulary.
 ///
-/// Rewritten whenever it differs from the embedded copy, since an upgrade that changes
-/// the skill must not leave the previous version's instructions on disk.
+/// A newer skill on disk is not a failure and not a change: this binary is the old one,
+/// and the right thing is to leave what is there.
+fn outcome_of(synced: Synced) -> Outcome {
+    match synced {
+        Synced::Updated => Outcome::Installed,
+        Synced::Current | Synced::Absent | Synced::Newer(_) => Outcome::AlreadyPresent,
+        Synced::Failed(why) => Outcome::Failed(why),
+    }
+}
+
+/// Export the bundled skill (`SKILL.md` and `references/`) into the config directory so
+/// AI assistants have something to read.
+///
+/// Brought in line whenever it differs from the embedded copy, since an upgrade that
+/// changes the skill must not leave the previous version's instructions on disk.
 pub fn ensure_skill_file() -> Outcome {
     match Registry::config_dir() {
-        Ok(dir) => ensure_skill_file_in(&dir),
+        Ok(dir) => outcome_of(skillpack::sync_root(&dir, BUNDLED, Mode::Install)),
         Err(_) => Outcome::Failed("could not determine the config directory".to_string()),
     }
 }
 
-fn ensure_skill_file_in(config_dir: &std::path::Path) -> Outcome {
-    let target = config_dir.join("SKILL.md");
-
-    if fs::read_to_string(&target).is_ok_and(|current| current == EMBEDDED_SKILL_MD) {
-        return Outcome::AlreadyPresent;
-    }
-
-    let _ = fs::create_dir_all(config_dir);
-    match fs::write(&target, EMBEDDED_SKILL_MD) {
-        Ok(()) => Outcome::Installed,
-        Err(e) => Outcome::Failed(format!(
-            "could not write {}: {e}",
-            output::clean_path(&target)
-        )),
-    }
+/// The home directory agents are looked for under. `DEV_PRUNE_HOME` replaces the real one
+/// so a test can stage a fake `~/.claude`: `dirs::home_dir` ignores `HOME` on Windows, and
+/// without this seam a test has no way to avoid the developer's own agent directory.
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os(constants::ENV_HOME_OVERRIDE)
+        .map(PathBuf::from)
+        .or_else(dirs::home_dir)
 }
 
 /// The per-skill directories of AI coding agents that are installed under `home`.
 ///
-/// Detection only — an agent's home directory is created by the agent, never by this
+/// Detection only: an agent's home directory is created by the agent, never by this
 /// pass. Today that is Claude Code, whose Agent Skills live at
 /// `~/.claude/skills/<name>/SKILL.md`. Assistants without an on-disk skill format get
 /// the onboarding prompt from `devp skill` instead.
@@ -530,7 +535,7 @@ fn agent_skill_roots_under(home: &std::path::Path) -> Vec<PathBuf> {
 
 /// The agent skill directories on this machine. Empty when no agent is installed.
 pub fn agent_skill_roots() -> Vec<PathBuf> {
-    dirs::home_dir()
+    home_dir()
         .map(|home| agent_skill_roots_under(&home))
         .unwrap_or_default()
 }
@@ -540,41 +545,65 @@ pub fn ensure_agent_skills() -> Outcome {
     ensure_agent_skills_at(&agent_skill_roots())
 }
 
-/// Every managed copy of `SKILL.md` that is not the one this binary carries.
+/// Every place a copy of the skill may live: the config directory export, then each
+/// agent's own skills directory.
+fn skill_roots() -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Registry::config_dir().into_iter().collect();
+    roots.extend(agent_skill_roots());
+    roots
+}
+
+/// Every managed copy of the skill that differs from the one this binary carries.
 ///
 /// The copies are refreshed by [`ensure_integrations`], which runs only while
 /// auto-setup is on. With it off, an upgrade leaves the previous release's instructions
 /// sitting in the agent's skills directory, and the agent goes on describing flags that
-/// no longer exist — confidently, because nothing told it otherwise.
+/// no longer exist, confidently, because nothing told it otherwise. A copy from a newer
+/// release is not stale, and a root with no skill is not either: it is one this machine
+/// never had, and nothing that refreshes may create it.
 pub fn stale_skill_copies() -> Vec<PathBuf> {
-    let mut copies: Vec<PathBuf> = skill_path().into_iter().collect();
-    copies.extend(agent_skill_roots().into_iter().map(|r| r.join("SKILL.md")));
-    stale_among(copies)
+    stale_among(skill_roots())
 }
 
-/// The ones of `copies` that exist and differ from the embedded skill.
-///
-/// A path that is not there is not stale — it is a copy this machine never had, and
-/// nothing that refreshes may create it.
-fn stale_among(copies: Vec<PathBuf>) -> Vec<PathBuf> {
-    copies
+fn stale_among(roots: Vec<PathBuf>) -> Vec<PathBuf> {
+    roots
         .into_iter()
-        .filter(|p| fs::read_to_string(p).is_ok_and(|current| current != EMBEDDED_SKILL_MD))
+        .filter(|r| matches!(skillpack::state(r, BUNDLED), RootState::Stale(_)))
         .collect()
 }
 
-/// Rewrite copies that are already on disk, and only those.
+/// Bring copies that are already on disk forward, and only those.
 ///
 /// This is the half of [`ensure_skill_copies`] that is safe to run on a machine which
-/// turned auto-setup off: replacing the contents of a file that machine already
+/// turned auto-setup off: replacing the contents of a skill that machine already
 /// consented to is maintenance, not a new integration.
 fn refresh_stale(stale: Vec<PathBuf>) {
-    for path in stale {
-        let _ = fs::write(path, EMBEDDED_SKILL_MD);
+    for root in stale {
+        let _ = skillpack::sync_root(&root, BUNDLED, Mode::Maintain);
     }
 }
 
-/// Rewrite every managed copy of `SKILL.md` from the embedded one.
+/// Keep an installed skill current on every invocation, whatever else is or is not
+/// allowed to run.
+///
+/// The automatic setup pass is skipped for the scheduler, the Git hook, `--json` and any
+/// run without a terminal, and the first two are the only way devp runs at all on a
+/// machine that uses it through an agent or the scheduler alone. Without this, such a
+/// machine would keep an old skill forever, and so would one where `auto_update` replaced
+/// the binary at the end of a scheduled pass. It never installs where there is no skill,
+/// never prints, and never fails the command it rides along with.
+///
+/// `DEV_PRUNE_NO_AUTO_SETUP` switches it off entirely, since that variable is how tests
+/// and locked-down machines promise that nothing is written outside the working
+/// directory.
+pub fn maintain_installed() {
+    if no_auto_setup_requested() {
+        return;
+    }
+    refresh_stale(stale_skill_copies());
+}
+
+/// Bring every managed copy of the skill in line with the embedded one.
 ///
 /// Both copies, not just the export: the one an assistant actually reads is the one in
 /// its own skills directory, so repairing the export alone would report success and
@@ -599,13 +628,13 @@ pub fn ensure_skill_copies() -> Outcome {
 fn ensure_agent_skills_at(roots: &[PathBuf]) -> Outcome {
     if roots.is_empty() {
         return Outcome::Skipped(
-            "no AI agent skills directory was found — `devp skill` prints import prompts instead"
+            "no AI agent skills directory was found; `devp skill` prints import prompts instead"
                 .to_string(),
         );
     }
     let mut installed = false;
     for root in roots {
-        match ensure_skill_file_in(root) {
+        match outcome_of(skillpack::sync_root(root, BUNDLED, Mode::Install)) {
             Outcome::Installed => installed = true,
             Outcome::AlreadyPresent => {}
             other => return other,
@@ -1703,11 +1732,14 @@ mod tests {
     #[test]
     fn the_skill_export_lands_in_the_config_directory() {
         let dir = tempfile::TempDir::new().unwrap();
-        assert_eq!(ensure_skill_file_in(dir.path()), Outcome::Installed);
+        let sync = |mode| outcome_of(skillpack::sync_root(dir.path(), BUNDLED, mode));
+        assert_eq!(sync(Mode::Install), Outcome::Installed);
         // A second pass finds byte-identical content and leaves it alone.
-        assert_eq!(ensure_skill_file_in(dir.path()), Outcome::AlreadyPresent);
-        let written = fs::read_to_string(dir.path().join("SKILL.md")).unwrap();
-        assert_eq!(written, EMBEDDED_SKILL_MD);
+        assert_eq!(sync(Mode::Install), Outcome::AlreadyPresent);
+        for file in skillpack::FILES {
+            let written = fs::read_to_string(dir.path().join(file.rel)).unwrap();
+            assert_eq!(written, file.content);
+        }
     }
 
     #[test]
@@ -1715,9 +1747,12 @@ mod tests {
         // An upgrade must not leave the previous version's instructions on disk.
         let dir = tempfile::TempDir::new().unwrap();
         fs::write(dir.path().join("SKILL.md"), "# an older version").unwrap();
-        assert_eq!(ensure_skill_file_in(dir.path()), Outcome::Installed);
+        assert_eq!(
+            outcome_of(skillpack::sync_root(dir.path(), BUNDLED, Mode::Install)),
+            Outcome::Installed
+        );
         let written = fs::read_to_string(dir.path().join("SKILL.md")).unwrap();
-        assert_eq!(written, EMBEDDED_SKILL_MD);
+        assert_eq!(written, skillpack::FILES[0].content);
     }
 
     #[test]
@@ -1739,7 +1774,11 @@ mod tests {
             .join(constants::AGENT_SKILLS_SUBDIR)
             .join(constants::APP_NAME)
             .join("SKILL.md");
-        assert_eq!(fs::read_to_string(&installed).unwrap(), EMBEDDED_SKILL_MD);
+        assert_eq!(
+            fs::read_to_string(&installed).unwrap(),
+            skillpack::FILES[0].content
+        );
+        assert!(installed.with_file_name("references").is_dir());
 
         // A second pass finds it current and leaves it alone.
         assert_eq!(ensure_agent_skills_at(&roots), Outcome::AlreadyPresent);
@@ -1748,15 +1787,24 @@ mod tests {
     #[test]
     fn refreshing_rewrites_the_copies_that_exist_and_creates_none() {
         let dir = tempfile::TempDir::new().unwrap();
-        let present = dir.path().join("SKILL.md");
-        fs::write(&present, "# the instructions from two releases ago").unwrap();
-        let never_installed = dir.path().join("no-agent-here").join("SKILL.md");
+        let present = dir.path().join("with-copy");
+        fs::create_dir_all(&present).unwrap();
+        fs::write(
+            present.join("SKILL.md"),
+            "# the instructions from two releases ago",
+        )
+        .unwrap();
+        let never_installed = dir.path().join("no-agent-here");
 
         let stale = stale_among(vec![present.clone(), never_installed.clone()]);
         assert_eq!(stale, vec![present.clone()]);
 
         refresh_stale(stale);
-        assert_eq!(fs::read_to_string(&present).unwrap(), EMBEDDED_SKILL_MD);
+        assert_eq!(
+            fs::read_to_string(present.join("SKILL.md")).unwrap(),
+            skillpack::FILES[0].content
+        );
+        assert!(present.join("references").is_dir());
         assert!(
             !never_installed.exists(),
             "a machine that never had a copy must not acquire one from a refresh"
@@ -1956,12 +2004,18 @@ dev-prune (devp) v{v}
     fn the_exported_skill_is_the_one_the_binary_was_built_with() {
         // `SKILL.md` is embedded, so a doc edit ships only if the binary is rebuilt.
         // Guard the two properties every consumer of it depends on.
-        assert!(EMBEDDED_SKILL_MD.starts_with("---"), "needs frontmatter");
         assert!(
-            !EMBEDDED_SKILL_MD.contains("file:///"),
-            "SKILL.md is written to every user's machine — it must not contain \
-             absolute paths from the author's checkout"
+            skillpack::FILES[0].content.starts_with("---"),
+            "needs frontmatter"
         );
+        for file in skillpack::FILES {
+            assert!(
+                !file.content.contains("file:///"),
+                "{} is written to every user's machine, so it must not contain \
+                 absolute paths from the author's checkout",
+                file.rel
+            );
+        }
     }
 
     #[test]

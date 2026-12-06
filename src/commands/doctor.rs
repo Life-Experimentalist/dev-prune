@@ -337,6 +337,9 @@ fn apply_repairs(f: &Findings, registry: Option<&Registry>) -> Result<()> {
         }
         let outcome = match repair {
             Repair::Twin => setup::ensure_alias(),
+            // The agent's own skills directory is outside the config directory, so with
+            // installs off only the export is repaired.
+            Repair::SkillFile if installs_off => setup::ensure_skill_file(),
             Repair::SkillFile => setup::ensure_skill_copies(),
             Repair::Hooks => setup::ensure_hooks(chain),
             Repair::Scheduler => setup::ensure_daemon(interval),
@@ -1457,6 +1460,7 @@ fn check_repository(path_str: &str) -> Result<()> {
     let registry = Registry::load().unwrap_or_default();
 
     let ctx = check_repo_basics(&mut f, &path, &registry);
+    check_agent_rules(&mut f, &path);
     let projects = check_repo_projects(&mut f, &path, &ctx);
     let headline = repo_verdict(&ctx, &projects);
 
@@ -1465,6 +1469,27 @@ fn check_repository(path_str: &str) -> Result<()> {
         &format!("{} is in good shape.", output::clean_path(&ctx.path)),
         Some(&headline),
     )
+}
+
+/// Report editor rules files in this repository that an older devp wrote.
+///
+/// Only reports. A rules file is committed with the repository and shared with the team,
+/// so it is rewritten when someone types the command, never by a background pass. Says
+/// nothing when there are none, since most repositories have no rules file at all.
+fn check_agent_rules(f: &mut Findings, repo: &Path) {
+    let stale = super::skill::stale_rules(repo);
+    if stale.is_empty() {
+        return;
+    }
+    f.section("Agent rules");
+    for (label, file, flag) in stale {
+        f.warn(
+            label,
+            &format!(
+                "`{file}` is from an older dev-prune. Refresh it with `devp skill --agent {flag}`"
+            ),
+        );
+    }
 }
 
 /// Everything about the repository that is decided before any project is looked at.
