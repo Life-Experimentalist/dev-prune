@@ -858,6 +858,27 @@ Also takes `--except <MANAGERS>` with `all`, and a comma-separated list as the t
     command that turns it on. With no repositories registered there is nothing to detect,
     and it says so.
 
+    `--detected` also checks the machine. A build tool whose repositories exist but whose
+    tooling is not on `PATH` (Gradle without `gradle` or `java`, `uv` without `uv` and a
+    Python, and so on, one row per adapter in `src/adapters/tooling.rs`) is left off and
+    listed under **Left off: the tool is not installed here**, with one line naming what
+    is missing and the install command for your system (`winget`, `brew` or `apt`, or the
+    official link where there is no package). It is information only: nothing is run for
+    you, a switch you turned on yourself stays on, and `devp doctor` and the first-run
+    screen print the same line. Python is looked for as `python` or `python3`, `PATHEXT`
+    is honoured on Windows, and the Microsoft Store placeholder in `WindowsApps` does not
+    count as Python unless a Store Python package is installed beside it. In
+    `devp run --dry-run --json` each entry under `recommendations` carries
+    `tools_missing` (an array, empty when nothing is missing) and `install_hint`
+    (a string, or `null`).
+
+    Accepting a recommendation never overwrites what you set. A map or list setting
+    (`cache_max_gb`) keeps every entry you have and gains only the recommended ones you
+    lack. A yes-or-no or a number is replaced only while it still holds its default; one
+    you changed is listed under **Kept yours** with the advised value beside it, and the
+    configurator marks the row "kept yours". A value you set back to the default by hand
+    cannot be told from one you never touched, so it is replaced.
+
     `--with-cautious` adds the second tier. Without it, `allow_manifest_rewrite` is
     named, explained and left alone — a command nobody passed a flag to is not the
     thing that starts editing files Git tracks.
@@ -1002,6 +1023,14 @@ Also takes `--except <MANAGERS>` with `all`, and a comma-separated list as the t
     file names it, because a veto only ever deletes less. The entry it names leaves the
     pass entirely: not deleted, and not reported as a refusal either. Remove the
     exclusion and the declaration is back in force, with nobody having to write it again.
+
+    The same list is your own never-prune list for the directories adapters find. A
+    path named in `prunable.exclude` (and anything inside it, or any directory that holds
+    it) is skipped by every adapter, by `devp status` and by `devp doctor`, not only by
+    declared directories. It applies per repository, from `.devprune.json`. A directory
+    called `.remember` is protected the same way in every repository with no entry
+    needed: no adapter and no declaration will prune it, anything inside it, or a
+    directory that has one directly inside.
 
     Naming one path in both lists is fine across the two files — that is the whole
     point of a veto. Inside a *single* file it is a typo, because the exclusion still
@@ -1152,7 +1181,9 @@ silently when none is available.
       "adapter": "cargo",
       "setting": "enable_cargo",
       "command": "devp config set enable_cargo true",
-      "repositories": 3
+      "repositories": 3,
+      "tools_missing": [],       // what this ecosystem needs and PATH lacks, e.g. ["cargo"]
+      "install_hint": null      // one install command or link when something is missing, else null
     }
   ],
   // Only when `cache_auto_trim` is on, on a dry run and on a whole-registry pass.

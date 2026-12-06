@@ -181,14 +181,14 @@ struct Recommendation {
     /// The second tier: recommended, with one specific thing to understand first.
     cautious: bool,
     /// Whether the value already on the machine counts as having taken the advice, for
-    /// the settings where comparing it to [`Recommendation::value`] asks the wrong
-    /// question.
+    /// the settings where the merge in [`merge_recommendation`] asks the wrong question.
     ///
-    /// A toggle has two values and the suggested one is the only one that counts.
+    /// By default a recommendation is taken when merging it would add nothing, so a
+    /// toggle must hold the suggested value and a customised scalar counts as decided.
     /// `cache_max_gb` holds a map, and somebody who capped npm at 4 GiB has taken this
     /// advice already — the advice is "have a ceiling", not "have this number".
     /// Without this, their own figure would be listed as outstanding on every
-    /// `devp config show` forever, and `devp config recommended` would overwrite it.
+    /// `devp config show` forever.
     taken: Option<fn(&str) -> bool>,
 }
 
@@ -1178,29 +1178,134 @@ pub(crate) fn format_cache_caps(caps: &std::collections::BTreeMap<String, u64>) 
         .join(",")
 }
 
+/// What laying a recommendation over a value already on the machine produces.
+pub(crate) struct Merged {
+    /// What the setting holds afterwards, spelled the way `config set` takes it.
+    pub value: String,
+    /// Part of the recommendation was not applied because the user's own figure for it
+    /// differs. The screens say so, so a held value never looks like an ignored keypress.
+    pub kept_yours: bool,
+}
+
 /// What a setting holds once its recommendation is accepted over `current`.
 ///
-/// For nearly every key that is the recommendation itself. `cache_max_gb` is a list of
-/// independent ceilings, so there it is the caps already set plus whichever recommended
-/// ones are missing. Writing the recommended string over the value deleted a `go=5` that
-/// had been typed in by hand, from a keypress that only meant "yes, a default too".
+/// Accepting a recommendation adds to what the user has; it never replaces anything
+/// they chose. Writing the recommended string over the value once deleted a `go=5`
+/// that had been typed in by hand, from a keypress that only meant "yes, a default
+/// too". The rule is by kind, see [`merge_by_kind`].
 pub(crate) fn accept_recommendation(key: &str, current: &str, recommended: &str) -> String {
-    if key != "cache_max_gb" {
-        return recommended.to_string();
-    }
-    let (Ok(mut caps), Ok(advised)) = (parse_cache_caps(current), parse_cache_caps(recommended))
-    else {
-        // A value that cannot be read is a value that cannot be safely rewritten.
-        return current.to_string();
+    merge_recommendation(key, current, recommended).value
+}
+
+/// [`accept_recommendation`], with the fact that something of the user's was held.
+pub(crate) fn merge_recommendation(key: &str, current: &str, recommended: &str) -> Merged {
+    let Some(setting) = SETTINGS.iter().find(|s| s.key == key) else {
+        // Not a setting this table knows: nothing here can say what is safe to replace.
+        return Merged {
+            value: current.to_string(),
+            kept_yours: true,
+        };
     };
-    let before = caps.len();
-    for (name, gb) in advised {
-        caps.entry(name).or_insert(gb);
+    let default = (setting.get)(&Settings::default());
+    merge_by_kind(setting.kind, &default, current, recommended)
+}
+
+/// The merge rule, separate from the settings table so each kind can be tested on its
+/// own.
+///
+/// - Maps (`cache_max_gb`, `adapter_idle_days`): keep every entry the user has and add
+///   the recommended ones they lack. An entry present with a different figure is the
+///   user's, and is kept.
+/// - Lists (`disabled_adapters`): the union, user's order first.
+/// - Scalars (toggles, numbers, choices): replaced only while they still hold the
+///   default. Anything else was chosen by somebody, so it stays.
+///
+/// The limit of the scalar rule: a value deliberately set back to the default looks
+/// untouched, because nothing on disk records the choice.
+fn merge_by_kind(kind: Kind, default: &str, current: &str, recommended: &str) -> Merged {
+    let held = || Merged {
+        value: current.to_string(),
+        kept_yours: true,
+    };
+    match kind {
+        Kind::CacheCaps => match (parse_cache_caps(current), parse_cache_caps(recommended)) {
+            (Ok(have), Ok(advised)) => merge_map(have, advised, current, format_cache_caps),
+            // A value that cannot be read is a value that cannot be safely rewritten.
+            _ => held(),
+        },
+        Kind::AdapterDays => match (parse_adapter_days(current), parse_adapter_days(recommended)) {
+            (Ok(have), Ok(advised)) => merge_map(have, advised, current, |days| {
+                if days.is_empty() {
+                    "(none)".to_string()
+                } else {
+                    days.iter()
+                        .map(|(name, d)| format!("{name}={d}"))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                }
+            }),
+            _ => held(),
+        },
+        Kind::Adapters => match (parse_adapter_list(current), parse_adapter_list(recommended)) {
+            (Ok(mut have), Ok(advised)) => {
+                let before = have.len();
+                for name in advised {
+                    if !have.contains(&name) {
+                        have.push(name);
+                    }
+                }
+                Merged {
+                    value: if have.len() == before {
+                        current.to_string()
+                    } else {
+                        have.join(",")
+                    },
+                    kept_yours: false,
+                }
+            }
+            _ => held(),
+        },
+        Kind::Toggle | Kind::Number | Kind::Choice => {
+            if current == recommended {
+                Merged {
+                    value: current.to_string(),
+                    kept_yours: false,
+                }
+            } else if current == default {
+                Merged {
+                    value: recommended.to_string(),
+                    kept_yours: false,
+                }
+            } else {
+                held()
+            }
+        }
     }
-    if caps.len() == before {
-        current.to_string()
-    } else {
-        format_cache_caps(&caps)
+}
+
+fn merge_map(
+    mut have: std::collections::BTreeMap<String, u64>,
+    advised: std::collections::BTreeMap<String, u64>,
+    current: &str,
+    format: impl Fn(&std::collections::BTreeMap<String, u64>) -> String,
+) -> Merged {
+    let before = have.len();
+    let mut kept_yours = false;
+    for (name, figure) in advised {
+        match have.get(&name) {
+            Some(theirs) => kept_yours |= *theirs != figure,
+            None => {
+                have.insert(name, figure);
+            }
+        }
+    }
+    Merged {
+        value: if have.len() == before {
+            current.to_string()
+        } else {
+            format(&have)
+        },
+        kept_yours,
     }
 }
 
@@ -1661,10 +1766,21 @@ fn run_wizard_tui(opened: Opened) -> Result<WizardEnd> {
     } else {
         None
     };
-    let unused = match &in_use {
+    let mut unused = match &in_use {
         Some(used) => unused_switches(&registry.settings, &used.clone().unwrap_or_default()),
         None => BTreeSet::new(),
     };
+    // Used here but the tool is missing: arrives off like an unused switch, with a line
+    // saying what to install. The key stays a suggestion; only `a` passes over it.
+    let toolless = match &in_use {
+        Some(used) => toolless_switches(
+            &registry.settings,
+            &used.clone().unwrap_or_default(),
+            &crate::adapters::tooling::facts,
+        ),
+        None => Default::default(),
+    };
+    unused.extend(toolless.keys().copied());
 
     // Grouped, not in the order of the table — the view draws a heading wherever the
     // category changes, so the order rows arrive in is the order they are read in.
@@ -1750,7 +1866,7 @@ fn run_wizard_tui(opened: Opened) -> Result<WizardEnd> {
     let outcome = crate::tui::config_view::run(ConfigSession {
         declaration,
         standing: NOTHING_DELETED_YET.to_string(),
-        suggestions: first_run_suggestions(&unused),
+        suggestions: first_run_suggestions(&unused, &toolless),
         rows,
         adapters: &adapters,
         opt_in_adapters: &opt_in,
@@ -1918,7 +2034,10 @@ fn recommendation(key: &str) -> Option<&'static Recommendation> {
 fn already_taken(rec: &Recommendation, current: &str) -> bool {
     match rec.taken {
         Some(is_taken) => is_taken(current),
-        None => current == rec.value,
+        // Nothing left to add counts as taken, a held value of the user's included:
+        // listing a recommendation they declined by customising it as outstanding
+        // would offer it again on every `devp config show`.
+        None => merge_recommendation(rec.key, current, rec.value).value == current,
     }
 }
 
@@ -1960,6 +2079,37 @@ fn unused_switches(settings: &Settings, in_use: &BTreeSet<String>) -> BTreeSet<&
         .filter(|key| is_switched_off_adapter(settings, key))
         .filter(|key| adapter_switch(key).is_some_and(|name| !in_use.contains(name)))
         .collect()
+}
+
+/// The recommended build tool switches that are off, that a repository uses, and whose
+/// tooling this machine lacks.
+///
+/// Advice only: `--detected` leaves these off and says what to install, and a user who
+/// switches one on by hand keeps it. `lookup` is `tooling::facts` outside tests.
+fn toolless_switches(
+    settings: &Settings,
+    in_use: &BTreeSet<String>,
+    lookup: &dyn Fn(&str) -> crate::adapters::tooling::ToolingFacts,
+) -> std::collections::BTreeMap<&'static str, crate::adapters::tooling::ToolingFacts> {
+    RECOMMENDED
+        .iter()
+        .map(|r| r.key)
+        .filter(|key| is_switched_off_adapter(settings, key))
+        .filter_map(|key| {
+            let name = adapter_switch(key).filter(|name| in_use.contains(*name))?;
+            let facts = lookup(name);
+            (!facts.tools_missing.is_empty()).then_some((key, facts))
+        })
+        .collect()
+}
+
+/// "needs node, npm, not on PATH. Install: ..." for the surfaces that print one line.
+fn tooling_line(facts: &crate::adapters::tooling::ToolingFacts) -> String {
+    let needs = crate::adapters::tooling::needs_line(&facts.tools_missing);
+    match &facts.install_hint {
+        Some(hint) => format!("{needs}, not on PATH. Install: {hint}"),
+        None => format!("{needs}, not on PATH"),
+    }
 }
 
 /// Which recommendations a machine has not taken yet, in table order.
@@ -2038,8 +2188,11 @@ pub fn run_recommended(with_cautious: bool, detected: bool) -> Result<()> {
 
     output::print_header("dev-prune recommended settings");
 
-    let mut applied: Vec<(&'static str, String, &'static str)> = Vec::new();
+    let mut applied: Vec<(&'static str, String, String)> = Vec::new();
     let mut already: Vec<&'static Recommendation> = Vec::new();
+    // Recommendations where a figure of the user's differs from the advised one, so it
+    // was kept: (key, what they have, what was advised).
+    let mut kept: Vec<(&'static str, String, &'static str)> = Vec::new();
     let mut held_back: Vec<&'static Recommendation> = Vec::new();
     let mut left_off: Vec<&'static str> = Vec::new();
 
@@ -2050,19 +2203,41 @@ pub fn run_recommended(with_cautious: bool, detected: bool) -> Result<()> {
         Some(used) => unused_switches(&registry.settings, &used.clone().unwrap_or_default()),
         None => BTreeSet::new(),
     };
+    let toolless = match &in_use {
+        Some(used) => toolless_switches(
+            &registry.settings,
+            &used.clone().unwrap_or_default(),
+            &crate::adapters::tooling::facts,
+        ),
+        None => Default::default(),
+    };
+    // Information, not a finding: what a tool-less switch needs, listed after the run.
+    let mut no_tools: Vec<(&'static str, String)> = Vec::new();
 
     for rec in RECOMMENDED {
         let setting = find_setting(rec.key)?;
         let current = (setting.get)(&registry.settings);
+        let merged = merge_recommendation(rec.key, &current, rec.value);
         if already_taken(rec, &current) {
-            already.push(rec);
+            if merged.kept_yours {
+                kept.push((rec.key, current, rec.value));
+            } else {
+                already.push(rec);
+            }
         } else if rec.cautious && !with_cautious {
             held_back.push(rec);
         } else if unused.contains(rec.key) {
             left_off.push(rec.key);
+        } else if let Some(facts) = toolless.get(rec.key) {
+            no_tools.push((rec.key, tooling_line(facts)));
         } else {
-            (setting.set)(&mut registry.settings, rec.value)?;
-            applied.push((rec.key, current, rec.value));
+            // The merged value, never `rec.value`: this is the one writer that used to
+            // skip the merge the configurator applies.
+            (setting.set)(&mut registry.settings, &merged.value)?;
+            if merged.kept_yours {
+                kept.push((rec.key, current.clone(), rec.value));
+            }
+            applied.push((rec.key, current, merged.value));
         }
     }
 
@@ -2077,6 +2252,12 @@ pub fn run_recommended(with_cautious: bool, detected: bool) -> Result<()> {
         output::print_section("Already set");
         for rec in &already {
             println!("    {:<width$}   {}", rec.key, rec.label);
+        }
+    }
+    if !kept.is_empty() {
+        output::print_section("Kept yours");
+        for (key, yours, advised) in &kept {
+            println!("    {:<width$}   {yours}   (advised {advised})", key);
         }
     }
     if !held_back.is_empty() {
@@ -2098,6 +2279,17 @@ pub fn run_recommended(with_cautious: bool, detected: bool) -> Result<()> {
             println!("    {:<width$}   devp config set {key} true", key);
         }
     }
+    if !no_tools.is_empty() {
+        output::print_section("Left off: the tool is not installed here");
+        for (key, line) in &no_tools {
+            println!("    {:<width$}   {line}", key);
+        }
+        println!();
+        output::print_info(
+            "Nothing is run for you. Install the tool and run this again, or \
+             `devp config set <key> true` to switch one on regardless.",
+        );
+    }
     if matches!(in_use, Some(None)) {
         println!();
         output::print_info(
@@ -2107,7 +2299,7 @@ pub fn run_recommended(with_cautious: bool, detected: bool) -> Result<()> {
     }
 
     println!();
-    if applied.is_empty() && !left_off.is_empty() {
+    if applied.is_empty() && (!left_off.is_empty() || !no_tools.is_empty()) {
         output::print_success("Nothing changed.");
     } else if applied.is_empty() {
         output::print_success(
@@ -2125,6 +2317,7 @@ pub fn run_recommended(with_cautious: bool, detected: bool) -> Result<()> {
 
 fn first_run_suggestions(
     unused: &BTreeSet<&'static str>,
+    toolless: &std::collections::BTreeMap<&'static str, crate::adapters::tooling::ToolingFacts>,
 ) -> Vec<crate::tui::config_view::Suggestion> {
     use crate::tui::config_view::Suggestion;
 
@@ -2144,6 +2337,7 @@ fn first_run_suggestions(
                 value: r.value,
                 cautious: r.cautious,
                 unused: unused.contains(r.key),
+                needs: toolless.get(r.key).map(tooling_line),
             })
         })
         .collect()
@@ -2904,6 +3098,124 @@ pub fn run_hook_toggle(path: Option<&str>, action: &str, chain: bool) -> Result<
 mod tests {
     use super::*;
 
+    // The merge is tested on synthetic recommendations: a real one of each kind does not
+    // exist in `RECOMMENDED`, and a fake row there would be offered to users.
+
+    #[test]
+    fn a_map_recommendation_keeps_every_entry_the_user_has() {
+        let merged = merge_by_kind(Kind::CacheCaps, "(none)", "go=5,npm=4", "default=10,go=10");
+        assert_eq!(merged.value, "default=10,go=5,npm=4");
+        assert!(merged.kept_yours, "go=5 differs from the advised go=10");
+
+        let merged = merge_by_kind(Kind::AdapterDays, "(none)", "cargo=90", "cargo=60,npm=30");
+        assert_eq!(merged.value, "cargo=90,npm=30");
+        assert!(merged.kept_yours);
+    }
+
+    #[test]
+    fn a_map_that_already_holds_every_advised_key_is_left_exactly_as_typed() {
+        let merged = merge_by_kind(Kind::CacheCaps, "(none)", "go=10, default=10", "default=10");
+        assert_eq!(merged.value, "go=10, default=10");
+        assert!(!merged.kept_yours);
+    }
+
+    #[test]
+    fn a_list_recommendation_is_the_union_with_the_users_entries_first() {
+        let merged = merge_by_kind(Kind::Adapters, "(none)", "poetry,npm", "npm,uv");
+        assert_eq!(merged.value, "poetry,npm,uv");
+        assert!(!merged.kept_yours);
+
+        let merged = merge_by_kind(Kind::Adapters, "(none)", "npm,uv", "npm");
+        assert_eq!(merged.value, "npm,uv");
+    }
+
+    #[test]
+    fn a_scalar_is_replaced_only_while_it_holds_the_default() {
+        let untouched = merge_by_kind(Kind::Number, "45", "45", "30");
+        assert_eq!(untouched.value, "30");
+        assert!(!untouched.kept_yours);
+
+        let customised = merge_by_kind(Kind::Number, "45", "90", "30");
+        assert_eq!(customised.value, "90");
+        assert!(customised.kept_yours);
+
+        let already = merge_by_kind(Kind::Number, "45", "30", "30");
+        assert_eq!(already.value, "30");
+        assert!(!already.kept_yours);
+    }
+
+    #[test]
+    fn a_toggle_the_user_turned_away_from_its_default_is_not_flipped_back() {
+        // Default on, advice on, user switched it off on purpose.
+        let merged = merge_by_kind(Kind::Toggle, "true", "false", "true");
+        assert_eq!(merged.value, "false");
+        assert!(merged.kept_yours);
+
+        // The ordinary case: default off, advice on.
+        let merged = merge_by_kind(Kind::Toggle, "false", "false", "true");
+        assert_eq!(merged.value, "true");
+        assert!(!merged.kept_yours);
+    }
+
+    #[test]
+    fn an_unreadable_value_is_held_rather_than_rewritten() {
+        let merged = merge_by_kind(Kind::CacheCaps, "(none)", "not a map", "default=10");
+        assert_eq!(merged.value, "not a map");
+        assert!(merged.kept_yours);
+    }
+
+    #[test]
+    fn accepting_the_cache_recommendation_keeps_a_typed_ceiling() {
+        let merged = merge_recommendation(
+            "cache_max_gb",
+            "go=5",
+            crate::constants::RECOMMENDED_CACHE_CAP,
+        );
+        assert!(merged.value.contains("go=5"), "got {}", merged.value);
+        assert!(merged.value.contains("default="), "got {}", merged.value);
+    }
+
+    #[test]
+    fn a_customised_scalar_counts_as_a_decided_recommendation() {
+        let rec = Recommendation {
+            key: "scan_depth",
+            label: "synthetic",
+            why: "synthetic",
+            value: "9",
+            cautious: false,
+            taken: None,
+        };
+        let default = (find_setting("scan_depth").unwrap().get)(&Settings::default());
+        assert!(
+            !already_taken(&rec, &default),
+            "default still has advice to take"
+        );
+        assert!(
+            already_taken(&rec, "7"),
+            "a figure of the user's is decided"
+        );
+        assert!(already_taken(&rec, "9"));
+    }
+
+    #[test]
+    fn every_recommendation_still_applies_over_a_fresh_install() {
+        let fresh = Settings::default();
+        for rec in RECOMMENDED {
+            let current = (find_setting(rec.key).unwrap().get)(&fresh);
+            let merged = merge_recommendation(rec.key, &current, rec.value);
+            assert!(
+                !merged.kept_yours,
+                "{} must apply cleanly to defaults",
+                rec.key
+            );
+            assert!(
+                !already_taken(rec, &current),
+                "{} should be outstanding on a fresh install",
+                rec.key
+            );
+        }
+    }
+
     #[test]
     fn the_provenance_rows_name_every_channel_with_its_whole_address() {
         let rows = provenance_rows();
@@ -3373,5 +3685,50 @@ mod tests {
         assert!(!is_toggle_word("."));
         assert!(!is_toggle_word(""));
         assert!(is_toggle_word("install"));
+    }
+
+    fn facts_with(adapter: &str, missing: &[&str]) -> crate::adapters::tooling::ToolingFacts {
+        crate::adapters::tooling::ToolingFacts {
+            adapter: adapter.to_string(),
+            tools_missing: missing.iter().map(|m| m.to_string()).collect(),
+            install_hint: (!missing.is_empty()).then(|| "https://example.test/install".to_string()),
+        }
+    }
+
+    #[test]
+    fn a_used_adapter_whose_tool_is_missing_is_reported_and_left_off() {
+        let settings = Settings::default();
+        let in_use: BTreeSet<String> = ["gradle".to_string(), "maven".to_string()].into();
+        let lookup = |name: &str| match name {
+            "gradle" => facts_with(name, &["gradle or java"]),
+            other => facts_with(other, &[]),
+        };
+        let toolless = toolless_switches(&settings, &in_use, &lookup);
+        assert_eq!(
+            toolless.keys().copied().collect::<Vec<_>>(),
+            ["enable_gradle"]
+        );
+        assert_eq!(
+            tooling_line(&toolless["enable_gradle"]),
+            "needs gradle or java, not on PATH. Install: https://example.test/install"
+        );
+    }
+
+    #[test]
+    fn an_adapter_nobody_uses_is_not_reported_as_toolless() {
+        let settings = Settings::default();
+        let in_use: BTreeSet<String> = BTreeSet::new();
+        let lookup = |name: &str| facts_with(name, &["tool"]);
+        assert!(toolless_switches(&settings, &in_use, &lookup).is_empty());
+    }
+
+    #[test]
+    fn a_switch_the_user_turned_on_is_never_reported_as_toolless() {
+        let mut settings = Settings::default();
+        let setting = find_setting("enable_gradle").unwrap();
+        (setting.set)(&mut settings, "true").unwrap();
+        let in_use: BTreeSet<String> = ["gradle".to_string()].into();
+        let lookup = |name: &str| facts_with(name, &["gradle"]);
+        assert!(toolless_switches(&settings, &in_use, &lookup).is_empty());
     }
 }

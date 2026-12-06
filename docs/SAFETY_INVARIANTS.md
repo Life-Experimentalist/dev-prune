@@ -229,7 +229,7 @@ Some consequences worth spelling out:
 ### 3. Hybrid Inactivity Solver (`git log` + Source File `mtime`)
 To prevent deleting build artifacts in active projects where a developer has uncommitted local work:
 1. `dev-prune` queries `git log -1 --format=%ct` for last commit timestamp.
-2. It walks the source directory tree scanning source file `mtime` modification timestamps (excluding bloat dirs and `.git`).
+2. It walks the source directory tree scanning source file `mtime` modification timestamps (excluding bloat dirs, `.git`, and any nested checkout such as a submodule or an agent worktree, which has its own activity).
 3. It computes `max(last_commit_time, latest_source_mtime)`.
 If the activity timestamp is less than `idle_days` old (default 15 days), the project is considered **Active** and protected.
 
@@ -268,6 +268,8 @@ rewrite a newer one's data. Neither has a bypass flag. See
 - **`project.devprune.json`**: the same keys and the same schema, meant to be committed. Written only by `devp config project <PATH> --team`, never by a `--fix`, a hook or a toggle. Every key it names wins over `.devprune.json`; every key it leaves out, `.devprune.json` still answers.
 - **`prunable.directories`** in either file names directories no adapter can recognise, each with the `rebuild` command that puts it back. Because the committed file arrives in a clone, a declaration is checked rather than obeyed: the path must be relative with no `..`, must resolve inside the repository even through a symlinked parent, must hold no Git-tracked file, and the first word of `rebuild` must be a program this machine has. Where a manifest already in the tree can say what that program was asked to do — an `npm`/`pnpm`/`yarn` script in `package.json`, a `make` target, a `uv run` entry point in `pyproject.toml`, a `cargo` subcommand — that manifest is read too, and a declaration naming a target it does not define is refused. Every one of those checks is a read; the `rebuild` command is never run. A command shape none of them can resolve is allowed through rather than guessed at, because a false refusal blocks a prune that was safe. A declaration that fails any of those is reported and nothing is deleted. This is the only mechanism by which dev-prune deletes a directory no adapter claimed, and it has no bypass either.
 - **`prunable.exclude`** in either file names declared paths to leave alone on this machine, whoever declared them: the committed file is the whole team's, and a directory the project regenerates can be the one holding something here. It is spelled the same way as a `path` and honoured from whichever file names it, because it can only ever take a directory out of the pass — a key that only deletes less needs no precedence rule to be safe.
+
+- **`.remember`** is a protected name. No adapter finds it, no declaration can name it (the entry is refused aloud), and a directory that holds one directly inside is left whole. It needs no setting and has no bypass. Your own never-prune entries go in `prunable.exclude` in `.devprune.json`, which every adapter honours, not only declared directories.
 
 Either file failing to parse is treated as a refusal to guess, not as a missing file: the
 repository is skipped and the syntax error is printed, naming which of the two it was.

@@ -17,7 +17,9 @@ use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::prelude::*;
 use ratatui::widgets::*;
 
-use crate::commands::config::{accept_recommendation, megabyte_doubt, parse_gb};
+use crate::commands::config::{
+    accept_recommendation, megabyte_doubt, merge_recommendation, parse_gb,
+};
 use crate::tui::Tui;
 
 /// The control a setting is edited with.
@@ -116,6 +118,14 @@ impl ConfigRow {
         self.advised_value().map(|advised| self.value == advised)
     }
 
+    /// Whether accepting the recommendation would leave a figure of the user's in place
+    /// of the advised one. Drawn as "kept yours", so a held value is not read as a
+    /// keypress that did nothing.
+    pub fn kept_yours(&self) -> bool {
+        self.recommended
+            .is_some_and(|r| merge_recommendation(self.key, &self.value, r).kept_yours)
+    }
+
     /// The value this row would hold if its recommendation were accepted now. Every
     /// gesture that takes advice goes through here, so none of them can discard part of
     /// a value the others keep.
@@ -165,8 +175,13 @@ pub struct Suggestion {
     pub cautious: bool,
     /// A build tool switch that no registered repository needs. It arrives off and the
     /// accept-everything keys pass over it, so a machine with no game projects does not
-    /// end up with five game engines switched on. Space still turns it on.
+    /// end up with five game engines switched on. Space still turns it on. Also set when a
+    /// repository uses the tool but the machine lacks it (see `needs`).
     pub unused: bool,
+    /// A build tool the repositories use but this machine lacks, with the one-line way to
+    /// get it. Information only: the switch still starts off, Space still turns it on, and
+    /// nothing here is a warning, because a tool can be installed after the walkthrough.
+    pub needs: Option<String>,
 }
 
 /// What the user decided.
@@ -1619,8 +1634,19 @@ fn render_suggestions(frame: &mut Frame, state: &mut State<'_>) {
             ),
             Span::styled(s.key.to_string(), dim()),
         ];
-        if s.unused {
+        if s.needs.is_some() {
+            spans.push(Span::styled("  tool not found", dim()));
+        } else if s.unused {
             spans.push(Span::styled("  not used here", dim()));
+        }
+        if state
+            .session
+            .rows
+            .iter()
+            .find(|r| r.key == s.key)
+            .is_some_and(|r| merge_recommendation(r.key, &r.value, s.value).kept_yours)
+        {
+            spans.push(Span::styled("  kept yours", dim()));
         }
         lines.push(Line::from(spans));
         items.push(ListItem::new(lines));
@@ -1653,7 +1679,10 @@ fn render_suggestions(frame: &mut Frame, state: &mut State<'_>) {
                 Span::styled("  In plain words  ", dim()),
                 Span::styled(s.plain.to_string(), Style::default().fg(Color::Cyan)),
             ]),
-            Line::from(""),
+            match &s.needs {
+                Some(needs) => Line::from(Span::styled(format!("  {needs}"), dim())),
+                None => Line::from(""),
+            },
             Line::from(vec![
                 Span::styled("  Why we suggest it  ", dim()),
                 Span::styled(s.why.to_string(), Style::default().fg(Color::Green)),
@@ -1804,6 +1833,9 @@ fn render_settings(frame: &mut Frame, state: &mut State<'_>) {
                 Some(false) => spans.push(Span::styled("REC ", Style::default().fg(Color::Yellow))),
                 None => {}
             }
+            if row.kept_yours() {
+                spans.push(Span::styled("kept yours ", dim()));
+            }
             if row.changed() {
                 spans.push(Span::styled(
                     format!("was {}", with_unit(row.key, &row.original)),
@@ -1900,7 +1932,9 @@ fn render_settings(frame: &mut Frame, state: &mut State<'_>) {
             Style::default().fg(Color::Green),
         ));
         facts.push(Span::styled(
-            if row.takes_advice() == Some(true) {
+            if row.kept_yours() {
+                "(kept yours: accepting never replaces a value you set)"
+            } else if row.takes_advice() == Some(true) {
                 "— already set"
             } else {
                 "— suggested, not required; everything works without it"
@@ -2546,6 +2580,27 @@ mod tests {
     }
 
     #[test]
+    fn a_figure_of_the_users_is_marked_kept_and_survives_every_gesture() {
+        // Default for `scan_depth` is 6; the advice is 3; the user chose 10.
+        let mut r = row("scan_depth", Control::Number, "10");
+        r.recommended = Some("3");
+        assert!(r.kept_yours());
+        let mut st = state(session(vec![r], &[]));
+        handle_key(&mut st, KeyCode::Enter);
+        assert_eq!(st.session.rows[0].value, "10", "Enter");
+        skip_ahead(&mut st);
+        assert_eq!(st.session.rows[0].value, "10", "Shift+Enter");
+
+        // Untouched, the same advice does apply and says nothing about keeping.
+        let mut r = row("scan_depth", Control::Number, "6");
+        r.recommended = Some("3");
+        assert!(!r.kept_yours());
+        let mut st = state(session(vec![r], &[]));
+        handle_key(&mut st, KeyCode::Enter);
+        assert_eq!(st.session.rows[0].value, "3");
+    }
+
+    #[test]
     fn enter_takes_a_cautious_recommendation_too() {
         // Reversed in 1.17.0, by the owner's call. The walk used to step past the
         // cautious tier; now it takes it, because the recommendation is to turn
@@ -2567,12 +2622,14 @@ mod tests {
 
     #[test]
     fn a_takes_every_remaining_recommendation_and_lands_on_the_summary() {
-        // The one-keystroke version. It must agree with the walk about what "the
+        // The one-keystroke version. Real keys only: the merge looks each up in the
+        // settings table, so an invented key would be held rather than taken.
+        // It must agree with the walk about what "the
         // recommended setup" is — every recommendation, the cautious one included
         // since 1.17.0.
         let mut rows = vec![
             row("enable_cargo", Control::Toggle, "false"),
-            row("enable_node", Control::Toggle, "false"),
+            row("enable_gradle", Control::Toggle, "false"),
             row("allow_manifest_rewrite", Control::Toggle, "false"),
             row("auto_update", Control::Toggle, "false"),
         ];
@@ -3216,6 +3273,7 @@ mod tests {
             value: "true",
             cautious,
             unused: false,
+            needs: None,
         }
     }
 

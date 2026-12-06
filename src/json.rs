@@ -214,11 +214,17 @@ pub fn attach_recommendations(doc: &mut Value, recommendations: &[(String, usize
         let entries: Vec<Value> = recommendations
             .iter()
             .map(|(adapter, repositories)| {
+                // Facts about this machine, not a finding: `tools_missing` is empty when
+                // everything the ecosystem needs is on PATH, and `install_hint` is then
+                // null. Never a reason the entry is withheld.
+                let tooling = crate::adapters::tooling::facts(adapter);
                 json!({
                     "adapter": adapter,
                     "setting": format!("enable_{adapter}"),
                     "command": format!("devp config set enable_{adapter} true"),
                     "repositories": repositories,
+                    "tools_missing": tooling.tools_missing,
+                    "install_hint": tooling.install_hint,
                 })
             })
             .collect();
@@ -1537,5 +1543,30 @@ mod tests {
                 adapter.name()
             );
         }
+    }
+
+    #[test]
+    fn a_recommendation_carries_the_adapter_and_what_the_machine_lacks() {
+        let mut doc = json!({});
+        attach_recommendations(&mut doc, &[("gradle".to_string(), 2)]);
+        let entry = &doc["recommendations"][0];
+        assert_eq!(entry["adapter"], "gradle");
+        assert_eq!(entry["setting"], "enable_gradle");
+        assert_eq!(entry["repositories"], 2);
+        // The facts depend on the machine running the test, so the shape is what is held:
+        // an array, and a hint that exists only when something is missing.
+        let missing = entry["tools_missing"]
+            .as_array()
+            .expect("an array, never absent");
+        if missing.is_empty() {
+            assert!(entry["install_hint"].is_null());
+        }
+    }
+
+    #[test]
+    fn no_recommendations_still_means_no_key() {
+        let mut doc = json!({});
+        attach_recommendations(&mut doc, &[]);
+        assert!(doc.get("recommendations").is_none());
     }
 }

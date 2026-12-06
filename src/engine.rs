@@ -658,6 +658,14 @@ pub fn prune_repo_with_volumes(
         }
     }
 
+    // The user's own never-prune paths, read once per repository. The built-in
+    // protected names need no list: `is_protected` knows them.
+    let never_prune: Vec<String> = per_repo_config
+        .as_ref()
+        .and_then(|c| c.prunable.as_ref())
+        .map(|p| p.exclude.clone())
+        .unwrap_or_default();
+
     // A repository can hold several projects at several depths — `frontend/` on pnpm,
     // `services/api/` on uv, `cli/` on cargo — and each is verified and pruned on its
     // own terms.
@@ -724,6 +732,7 @@ pub fn prune_repo_with_volumes(
             let bloat_dirs: Vec<(String, BloatDir)> = adapter
                 .bloat_dirs(&project.path)
                 .into_iter()
+                .filter(|bd| !crate::declared::is_protected(repo_path, &bd.path, &never_prune))
                 .map(|bd| (workspace::relative_label(repo_path, &bd.path), bd))
                 .filter(|(label, _)| only.is_none_or(|names| names.contains(label)))
                 .filter(|(_, bd)| bd.size_bytes >= min_size_bytes)
@@ -1199,6 +1208,12 @@ fn collect_bloat(
     let mut bloat: Vec<BloatDir> = Vec::new();
     let mut by_adapter: BTreeMap<String, u64> = BTreeMap::new();
     let mut claimed: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    // Loaded up front for the never-prune list; the declared pass below reuses it.
+    let declared = crate::config::PerRepoConfig::load_with_diagnostics(repo_path)
+        .ok()
+        .flatten()
+        .and_then(|c| c.prunable)
+        .unwrap_or_default();
 
     for project in workspace::discover_to_depth(repo_path, depth) {
         for adapter in &project.adapters {
@@ -1208,6 +1223,11 @@ fn collect_bloat(
             }
             for bd in adapter.bloat_dirs(&project.path) {
                 if bd.size_bytes < min_size_bytes {
+                    continue;
+                }
+                // Same gate as the prune pass: a protected directory is not reclaimable,
+                // so it must not be counted as if it were.
+                if crate::declared::is_protected(repo_path, &bd.path, &declared.exclude) {
                     continue;
                 }
                 // The same refusals the prune pass applies, for the same reason the
@@ -1232,11 +1252,6 @@ fn collect_bloat(
     // Declared directories count towards the dashboard exactly as adapter-found ones
     // do. A repository whose largest reclaimable tree is a declared one would otherwise
     // read as empty in `devp status` and then delete gigabytes in `devp run`.
-    let declared = crate::config::PerRepoConfig::load_with_diagnostics(repo_path)
-        .ok()
-        .flatten()
-        .and_then(|c| c.prunable)
-        .unwrap_or_default();
     for outcome in crate::declared::resolve(repo_path, &declared) {
         let crate::declared::Declaration::Prunable(target) = outcome else {
             continue;
@@ -2129,6 +2144,43 @@ mod tests {
             "-m",
             "initial",
         ]);
+    }
+
+    /// A repository with an npm project at its root and one under `.remember/`, each
+    /// holding a `node_modules`.
+    fn npm_repo_with_a_remember_project(root: &Path) {
+        for dir in [root.to_path_buf(), root.join(".remember")] {
+            fs::create_dir_all(dir.join("node_modules")).unwrap();
+            fs::write(dir.join("package.json"), "{}").unwrap();
+            fs::write(dir.join("package-lock.json"), "{}").unwrap();
+            fs::write(dir.join("node_modules").join("x.js"), "x").unwrap();
+        }
+    }
+
+    #[test]
+    fn nothing_under_dot_remember_is_ever_reported_as_reclaimable() {
+        let tmp = TempDir::new().unwrap();
+        npm_repo_with_a_remember_project(tmp.path());
+        let (_, bloat, _) = collect_bloat(tmp.path(), 0, 4);
+        let labels: Vec<&str> = bloat.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(labels, ["node_modules"], "got {labels:?}");
+    }
+
+    #[test]
+    fn a_users_never_prune_path_keeps_the_adapter_found_directory_it_names() {
+        let tmp = TempDir::new().unwrap();
+        npm_repo_with_a_remember_project(tmp.path());
+        fs::write(
+            tmp.path().join(".devprune.json"),
+            r#"{ "prunable": { "exclude": ["node_modules"] } }"#,
+        )
+        .unwrap();
+        let (_, bloat, _) = collect_bloat(tmp.path(), 0, 4);
+        assert!(
+            bloat.is_empty(),
+            "got {:?}",
+            bloat.iter().map(|b| &b.name).collect::<Vec<_>>()
+        );
     }
 
     #[test]
