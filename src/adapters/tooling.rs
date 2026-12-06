@@ -28,7 +28,7 @@ const PYTHON: &[&str] = &["python", "python3"];
 type Requirement = &'static [&'static [&'static str]];
 
 /// One row per adapter, and `every_adapter_has_a_row` keeps it that way.
-const REQUIREMENTS: [(&str, Requirement); 36] = [
+const REQUIREMENTS: [(&str, Requirement); 37] = [
     ("bun", &[&["bun"]]),
     ("bundler", &[&["bundle"]]),
     ("cabal", &[&["cabal"]]),
@@ -52,6 +52,9 @@ const REQUIREMENTS: [(&str, Requirement); 36] = [
     ("pdm", &[&["pdm"], PYTHON]),
     ("pipenv", &[&["pipenv"], PYTHON]),
     ("pixi", &[&["pixi"]]),
+    // The same program under two names: `pio` is the short one, and `platformio` is what
+    // the pip package installs alongside it.
+    ("platformio", &[&["pio", "platformio"]]),
     ("pnpm", &[&["pnpm"]]),
     ("poetry", &[&["poetry"], PYTHON]),
     ("pycache", &[PYTHON]),
@@ -380,6 +383,26 @@ mod tests {
             assert!(missing_in(adapter, &dirs, &plain()).is_empty(), "{adapter}");
         }
         assert_eq!(missing_in("deno", &dirs, &plain()), ["deno"]);
+    }
+
+    #[test]
+    fn either_name_of_the_platformio_command_satisfies_it() {
+        for name in ["pio", "platformio"] {
+            let dir = bin_dir(&[name]);
+            let dirs = vec![dir.path().to_path_buf()];
+            assert!(
+                missing_in("platformio", &dirs, &plain()).is_empty(),
+                "{name}"
+            );
+        }
+        let neither = bin_dir(&[]);
+        let dirs = vec![neither.path().to_path_buf()];
+        let missing = missing_in("platformio", &dirs, &plain());
+        assert_eq!(missing, ["pio or platformio"]);
+        // No package-manager row, so the hint is the adapter's own install line.
+        let hint = install_hint_for("platformio", &missing, Os::Linux).unwrap();
+        assert!(hint.contains("pip install platformio"), "{hint}");
+        assert!(hint.contains("platformio.org/install/cli"), "{hint}");
     }
 
     #[test]

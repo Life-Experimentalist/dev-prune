@@ -111,8 +111,8 @@ pub fn lockfile_fix_command(adapter: &str) -> Option<&'static str> {
         "pixi" => "pixi lock",
         // venv has no lockfile to regenerate — the fix is to write `requirements.txt`,
         // which is authoring work, not a command we can hand over. gradle, maven, swift,
-        // vcpkg, cmake_build, dotnet_build, the game engines, zig, stack, cabal and sbt
-        // verify the manifest, not lockfile sync — a missing manifest, or a `vcpkg.json`
+        // vcpkg, cmake_build, dotnet_build, the game engines, zig, stack, cabal, sbt
+        // and platformio verify the manifest, not lockfile sync — a missing manifest, or a `vcpkg.json`
         // that declares no dependencies, has no mechanical fix either. pycache verifies
         // that a `.py` file exists anywhere in the repository, which is proof, not a
         // lockfile: there's nothing to run.
@@ -1511,7 +1511,7 @@ mod tests {
     fn every_adapter_with_a_lockfile_has_a_fix_command() {
         for adapter in crate::adapters::get_all_adapters() {
             // venv, gradle, maven, swift, vcpkg, cmake_build, dotnet_build, the game
-            // engines, zig, stack, cabal, sbt and pycache verify without a
+            // engines, zig, stack, cabal, sbt, platformio and pycache verify without a
             // lockfile-sync step — see `lockfile_fix_command` for why each has
             // nothing mechanical to hand over.
             if matches!(
@@ -1533,6 +1533,7 @@ mod tests {
                     | "stack"
                     | "cabal"
                     | "sbt"
+                    | "platformio"
             ) {
                 continue;
             }

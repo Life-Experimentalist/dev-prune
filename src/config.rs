@@ -193,6 +193,11 @@ pub struct Settings {
     /// `sbt compile`. See [`crate::adapters::sbt`].
     #[serde(default)]
     pub enable_sbt: bool,
+    /// Whether the opt-in PlatformIO adapter is active. Off by default: `.pio/build` is
+    /// compiled output and `.pio/libdeps` is downloaded libraries, and both come back on
+    /// the next `pio run`. See [`crate::adapters::platformio`].
+    #[serde(default)]
+    pub enable_platformio: bool,
     /// Idle days required before *build-tree* directories — everything the opt-in
     /// adapters claim — are pruned.
     ///
@@ -450,6 +455,7 @@ impl Default for Settings {
             enable_stack: false,
             enable_cabal: false,
             enable_sbt: false,
+            enable_platformio: false,
             build_idle_days: constants::DEFAULT_BUILD_IDLE_DAYS,
             auto_update: constants::DEFAULT_AUTO_UPDATE,
             version_lock: constants::DEFAULT_VERSION_LOCK,
