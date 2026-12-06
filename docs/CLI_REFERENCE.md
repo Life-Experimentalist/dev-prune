@@ -394,6 +394,12 @@ reads unambiguously:
   • MyMonorepo → tools/cli/target (1.41 GiB) [cargo]
 ```
 
+**One request, once.** After a `devp run` or `devp caches clear` that freed space, on a
+terminal and not in a script, dev-prune prints one line asking for a star on GitHub. It
+says so once per machine (the marker is `star-suggested` in the config directory), never
+in a scheduled pass, a pipe, `--json`, `--yes` or `--dry-run`, and never when
+`recommendations` is `false`. It opens nothing and contacts no one.
+
 ---
 
 ### 6. `devp status [--top N] [--drift] [--json]`
@@ -700,7 +706,7 @@ Also takes `--except <MANAGERS>` with `all`, and a comma-separated list as the t
     | Key | Default | Meaning |
     | :--- | :---: | :--- |
     | `language` | `en` | Which catalogue dev-prune draws its own headings and summary lines from: `en`, `zh`, `hi`, `te`, `ta`, `kn`, `ml`, `bn`, `mr`, `gu`, `pa` or `sa`. Everything a script reads stays English in every one of them — `--json`, exit codes, flag names, config keys and adapter names — so translating the interface can never change what a pipeline sees. A key a catalogue has not translated falls back to English rather than printing blank. `DEV_PRUNE_LANG=te devp run` overrides the setting for one command; the OS locale is deliberately never consulted. English is the only catalogue a native speaker has reviewed, and `devp config set language` says so when the one you picked has not been — see [TRANSLATIONS.md](TRANSLATIONS.md) |
-    | `recommendations` | `true` | Whether `devp run --dry-run` ends with the `Detected, but switched off` section naming the opt-in adapters that would have found something, and whether the `--json` document carries the matching `recommendations` key. Changes nothing about what is scanned or deleted; turn it off once you have made your adapter choices and the reminder has become noise |
+    | `recommendations` | `true` | Whether `devp run --dry-run` ends with the `Detected, but switched off` section naming the opt-in adapters that would have found something, and whether the `--json` document carries the matching `recommendations` key. Changes nothing about what is scanned or deleted; turn it off once you have made your adapter choices and the reminder has become noise. It also silences the large-cache suggestion and the one-time GitHub star line |
 
     **What gets pruned** — The size and age of what a pass will consider at all.
 
