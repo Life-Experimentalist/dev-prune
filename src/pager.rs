@@ -744,7 +744,7 @@ mod tests {
         let rows = wrap_rows("\x1b[31mabcdef\x1b[0mgh", 4);
         assert_eq!(
             rows,
-            ["\x1b[31mabcd\x1b[0m", "\x1b[31mef\x1b[0m\x1b[0mgh"]
+            ["\x1b[31mabcd\x1b[0m", "\x1b[31mef\x1b[0mgh"]
                 .iter()
                 .map(|s| s.to_string())
                 .collect::<Vec<_>>()
