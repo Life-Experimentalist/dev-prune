@@ -32,7 +32,7 @@
 		"Speaks 12 languages end to end, from the confirmation prompts to the size report."
 	],
 	"metrics": [
-		{ "label": "Package managers", "value": "35", "detail": "Each with a read-only rebuild proof; the eighteen build and engine adapters are opt-in." },
+		{ "label": "Package managers", "value": "37", "detail": "Each with a read-only rebuild proof; the nineteen build and engine adapters are opt-in." },
 		{ "label": "Cache managers", "value": "31", "detail": "Global caches sized and cleared by devp caches." },
 		{ "label": "Interface languages", "value": "12", "detail": "Prompts, reports and help, end to end." },
 		{ "label": "Editor skill targets", "value": "16", "detail": "devp skill --agent writes the right rules file for each editor." },

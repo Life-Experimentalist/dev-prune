@@ -31,7 +31,7 @@ the rest in one keystroke. Nothing is written until that final `Enter`, and
 recommended setup. It is one-shot, prints every change, needs no terminal, and does not
 mark the declaration as seen, the walkthrough still opens for them later. It turns on
 `enable_cargo`, `enable_gradle`, `enable_maven`, `enable_swift`, `enable_dart`,
-`enable_mix_build`, `enable_vcpkg`, `enable_cmake_build`, `enable_dotnet_build`, `enable_godot`, `enable_unity`, `enable_unreal`, `enable_defold`, `enable_cocos`, `enable_zig`, `enable_stack`, `enable_cabal` and `enable_sbt`, all of which make build
+`enable_mix_build`, `enable_vcpkg`, `enable_cmake_build`, `enable_dotnet_build`, `enable_godot`, `enable_unity`, `enable_unreal`, `enable_defold`, `enable_cocos`, `enable_zig`, `enable_stack`, `enable_cabal`, `enable_sbt` and `enable_nx_turbo`, all of which make build
 trees deletable, and sets `cache_max_gb` to `default=10`, a reporting ceiling that
 still deletes nothing. If the user has already set a ceiling of their own it is left
 alone, so running this never throws away a number they picked.

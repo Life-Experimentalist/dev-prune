@@ -5,6 +5,27 @@ All notable changes to `dev-prune` (`devp`) will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **`devp config set enable_nx_turbo true`** lets dev-prune clean the Nx and Turborepo task
+  caches in idle monorepos: `.nx/cache` and `.nx/workspace-data` beside an `nx.json`, and
+  `.turbo/cache` beside a `turbo.json` or `turbo.jsonc`. They keep growing with every task a
+  monorepo runs, and the next `nx <target>` or `turbo run <task>` refills them. Because getting them back means running the tasks again rather than
+  downloading, the adapter ships switched off and waits for `build_idle_days` (45 by
+  default), like the other opt-in build adapters. `devp run --dry-run` names it when a
+  repository uses either tool and it is off. See
+  [Opt-in build adapters](docs/OPT_IN_BUILD_ADAPTERS.md#monorepo-task-caches).
+  - Nothing is claimed unless the config file is tracked in git, a JavaScript lockfile
+    sits in the repository, and no file under the cache directories is tracked. If git
+    cannot answer, the repository is skipped.
+  - `.nx/installation` and `.turbo/config.json` (the remote-cache link that `turbo link`
+    writes, which `turbo run` does not recreate) are never touched, and neither is any
+    build output such as `dist/`.
+  - Neither `nx` nor `turbo` has to be installed, and nothing is executed to prove the
+    cache can come back.
+
 ## [1.25.0] - 2026-12-06
 
 ### Added

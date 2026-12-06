@@ -1,6 +1,6 @@
 # The opt-in build adapters
 
-Eighteen of dev-prune's thirty-six adapters ship switched off. This guide explains why
+Nineteen of dev-prune's thirty-seven adapters ship switched off. This guide explains why
 they are a separate class, what each one claims once you turn it on, and how to turn
 them on, one at a time or from the full-screen picker.
 
@@ -38,7 +38,7 @@ excepting a repository already silences it for that repository alone.
 
 ---
 
-## The eighteen, and what each one claims
+## The nineteen, and what each one claims
 
 ### Compilers and build tools
 
@@ -62,6 +62,24 @@ The Mix entry is the group's clearest illustration of the download/recompile lin
 always-on `mix` adapter claims the downloaded `deps/`, and the opt-in `mix_build`
 adapter claims the compiled `_build/` beside it. Same repository, two costs, two
 switches.
+
+### Monorepo task caches
+
+Nx and Turborepo store what every task produced and answer a repeat run from that
+store. The store is safe to delete and expensive to refill: the first run afterwards
+executes every task the cache used to answer, which is why it sits in this group and
+not with the downloaded dependencies.
+
+| Enable with `devp config set … true` | Detects | Deletes | Comes back via |
+| --- | --- | --- | --- |
+| `enable_nx_turbo` | a git-tracked `nx.json` (for `.nx/`) or `turbo.json` / `turbo.jsonc` (for `.turbo/`), beside a JavaScript lockfile | `.nx/cache`, `.nx/workspace-data`, `.turbo/cache` | next `nx <target>` or `turbo run <task>` |
+
+The claim is deliberately smaller than the two directory names. `.nx/installation`
+(the pinned Nx version) and `.turbo/config.json` (the remote-cache link that
+`turbo link` writes, which `turbo run` does not recreate) are never touched. A directory
+is refused when any file under it is tracked in git, when the configuration file is
+not tracked, or when git cannot answer. Build outputs such as `dist/` are not part of
+this adapter and never will be.
 
 ### Game engines
 
