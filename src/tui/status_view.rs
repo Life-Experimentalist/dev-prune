@@ -12,10 +12,10 @@ use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{self, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::prelude::*;
 use ratatui::widgets::*;
 
@@ -23,6 +23,9 @@ use crate::constants;
 use crate::engine::{RepoStatusEntry, SkipReason};
 use crate::output::format_bytes;
 use crate::tui::Tui;
+use crate::tui::mouse::ClickTracker;
+
+mod pointer;
 
 /// Mode the status view is in.
 enum ViewMode {
@@ -160,6 +163,19 @@ struct StatusApp<'a> {
     /// stop ignoring it. `i` changes what every later pass is allowed to delete, and it
     /// sits one key away from `j` and `k`, so it waits for a `y`.
     pending_ignore: Option<(usize, bool)>,
+    /// Where the table was drawn on the last frame, borders included. A click is a screen
+    /// coordinate; this is what turns it back into a row. Its scroll offset is read from
+    /// `table_state`, which ratatui rewrites on every draw.
+    table_area: Rect,
+    /// Where the inspector was drawn on the last frame, `None` when it was not.
+    inspector_area: Option<Rect>,
+    /// Lines the inspector is scrolled down, and how far it can go on the last frame.
+    details_scroll: u16,
+    details_max_scroll: u16,
+    /// The repository `details_scroll` belongs to: a new one starts at the top.
+    details_repo: Option<usize>,
+    /// The last left click, for recognising a double click.
+    clicks: ClickTracker,
 }
 
 /// How many weeks of commits the inspector's histogram covers: half a year shows whether
@@ -229,6 +245,12 @@ impl<'a> StatusApp<'a> {
             detail_tx,
             detail_rx,
             pending_ignore: None,
+            table_area: Rect::default(),
+            inspector_area: None,
+            details_scroll: 0,
+            details_max_scroll: 0,
+            details_repo: None,
+            clicks: ClickTracker::default(),
         };
         app.rebuild_view();
         app
@@ -600,7 +622,7 @@ pub fn render_status_tui(
         {
             // Scoped so the terminal is restored before anything below prints, and on
             // every exit path from the loop — return, error, or panic.
-            let mut tui = Tui::new()?;
+            let mut tui = Tui::new_with_mouse()?;
             tui.drain_stale_input(Duration::from_millis(100));
             run_status_loop(&mut tui.terminal, &mut app)?;
         }
@@ -627,7 +649,7 @@ fn run_status_loop(
         terminal.draw(|frame| render_ui(frame, app))?;
 
         if event::poll(Duration::from_millis(100))?
-            && let Event::Key(key) = event::read()?
+            && let Some(key) = crate::tui::read_key(|ev| app.handle_mouse(ev, Instant::now()))?
         {
             if key.kind == KeyEventKind::Release {
                 continue;
@@ -1150,9 +1172,23 @@ fn render_ui(frame: &mut Frame, app: &mut StatusApp) {
     // it, and rendering into a throwaway copy pins the viewport to the top — the
     // moment the selection moved below the visible rows it simply left the screen.
     frame.render_stateful_widget(table, table_area, &mut app.table_state);
+    app.table_area = table_area;
+    app.inspector_area = inspector_area;
 
+    // A different repository is a different document: start it at the top instead of
+    // wherever the last one was left.
+    let cursor = app.cursor_repo();
+    if app.details_repo != cursor {
+        app.details_repo = cursor;
+        app.details_scroll = 0;
+    }
     if let Some(insp_area) = inspector_area {
-        render_inspector(frame, insp_area, app);
+        let max = render_inspector(frame, insp_area, app);
+        app.details_max_scroll = max;
+        app.details_scroll = app.details_scroll.min(max);
+    } else {
+        app.details_max_scroll = 0;
+        app.details_scroll = 0;
     }
 
     // ── Footer ────────────────────────────────────────────────────────────────
@@ -1419,7 +1455,10 @@ fn centered(area: Rect, width: u16, height: u16) -> Rect {
 /// The highlighted repository in full: what the table's one number per row is made of,
 /// and the history that says whether the repository is abandoned or only quiet. Those
 /// two questions decide whether to prune, and neither fits in a table column.
-fn render_inspector(frame: &mut Frame, area: Rect, app: &StatusApp) {
+///
+/// Returns how many lines the content overflows the pane by, which is as far as the wheel
+/// may scroll it.
+fn render_inspector(frame: &mut Frame, area: Rect, app: &StatusApp) -> u16 {
     let highlighted_row = app.table_state.selected();
     let selected_repo = highlighted_row
         .and_then(|row| app.view.get(row))
@@ -1433,7 +1472,7 @@ fn render_inspector(frame: &mut Frame, area: Rect, app: &StatusApp) {
                 .border_style(Style::default().fg(Color::DarkGray)),
         );
         frame.render_widget(empty, area);
-        return;
+        return 0;
     };
     // `None` until the worker reports back; a missing path never gets a worker at all.
     let detail = app.details.get(&idx);
@@ -1648,10 +1687,23 @@ fn render_inspector(frame: &mut Frame, area: Rect, app: &StatusApp) {
 
     // Wrapped, because below the table the inspector gets the terminal's full width but
     // beside it only 40%, and a long path or package name was simply cut off.
+    //
+    // The overflow is counted from each line's width over the inner width. Word wrapping
+    // can break a line a little earlier than that, so a very long unbroken-by-spaces
+    // line may leave its last row a notch out of reach; the lines here are short.
+    let inner_width = usize::from(area.width.saturating_sub(2)).max(1);
+    let wrapped: usize = lines
+        .iter()
+        .map(|l| l.width().div_ceil(inner_width).max(1))
+        .sum();
+    let visible = usize::from(area.height.saturating_sub(2));
+    let max_scroll = u16::try_from(wrapped.saturating_sub(visible)).unwrap_or(u16::MAX);
     let paragraph = Paragraph::new(lines)
         .wrap(Wrap { trim: false })
+        .scroll((app.details_scroll.min(max_scroll), 0))
         .block(block);
     frame.render_widget(paragraph, area);
+    max_scroll
 }
 
 // ── Plain-text fallback ──────────────────────────────────────────────────────
@@ -2136,5 +2188,218 @@ mod tests {
     fn i_has_nothing_to_offer_on_a_missing_path() {
         let repo = entry("/code/gone", SkipReason::PathMissing, 0, 90);
         assert_eq!(ignore_toggle_for(&repo).unwrap(), None);
+    }
+
+    // ── Mouse ────────────────────────────────────────────────────────────────
+
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    use std::time::Instant;
+
+    fn mouse_at(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    fn left(column: u16, row: u16) -> MouseEvent {
+        mouse_at(MouseEventKind::Down(MouseButton::Left), column, row)
+    }
+
+    /// Draw one frame through the real `render_ui`, so the rectangles the handler
+    /// tests against come from the layout rather than from numbers the test invented.
+    fn draw(app: &mut StatusApp, width: u16, height: u16) {
+        let mut terminal =
+            Terminal::new(ratatui::backend::TestBackend::new(width, height)).expect("terminal");
+        terminal.draw(|f| render_ui(f, app)).expect("draw");
+    }
+
+    /// Screen cell of the middle of data row `n` (a position in the view).
+    fn row_cell(app: &StatusApp, n: u16) -> (u16, u16) {
+        (app.table_area.x + 6, app.table_area.y + 3 + n)
+    }
+
+    #[test]
+    fn a_click_selects_the_row_under_the_pointer() {
+        let repos = sample();
+        let mut app = StatusApp::new(&repos);
+        draw(&mut app, 140, 40);
+        let (x, y) = row_cell(&app, 2);
+        app.handle_mouse(left(x, y), Instant::now());
+        assert_eq!(app.table_state.selected(), Some(2));
+    }
+
+    #[test]
+    fn the_header_the_borders_and_empty_space_do_nothing() {
+        let repos = sample();
+        let mut app = StatusApp::new(&repos);
+        app.table_state.select(Some(1));
+        draw(&mut app, 140, 40);
+        let a = app.table_area;
+        let now = Instant::now();
+        // Top border, column header, header margin, past the last of four rows, the
+        // left border and the bottom border.
+        for (x, y) in [
+            (a.x + 6, a.y),
+            (a.x + 6, a.y + 1),
+            (a.x + 6, a.y + 2),
+            (a.x + 6, a.y + 3 + 4),
+            (a.x, a.y + 3),
+            (a.x + 6, a.bottom() - 1),
+        ] {
+            app.handle_mouse(left(x, y), now);
+            assert_eq!(app.table_state.selected(), Some(1), "click at {x},{y}");
+        }
+    }
+
+    #[test]
+    fn a_double_click_toggles_the_mark_in_prune_select_mode() {
+        let repos = sample();
+        let mut app = StatusApp::new(&repos);
+        app.mode = ViewMode::PruneSelect;
+        draw(&mut app, 140, 40);
+        let (x, y) = row_cell(&app, 3); // /code/delta, a candidate
+        let t0 = Instant::now();
+        app.handle_mouse(left(x, y), t0);
+        assert!(!app.selected[3], "the first click only selects");
+        app.handle_mouse(left(x, y), t0 + std::time::Duration::from_millis(150));
+        assert!(app.selected[3]);
+    }
+
+    #[test]
+    fn a_double_click_in_browse_mode_selects_and_never_arms_a_prune() {
+        let repos = sample();
+        let mut app = StatusApp::new(&repos);
+        draw(&mut app, 140, 40);
+        let (x, y) = row_cell(&app, 3);
+        let t0 = Instant::now();
+        app.handle_mouse(left(x, y), t0);
+        app.handle_mouse(left(x, y), t0 + std::time::Duration::from_millis(150));
+        assert_eq!(app.table_state.selected(), Some(3));
+        assert!(matches!(app.mode, ViewMode::Browse));
+        assert!(app.selected.iter().all(|s| !s));
+    }
+
+    #[test]
+    fn a_double_click_on_a_refused_row_says_why_instead_of_marking_it() {
+        let repos = sample();
+        let mut app = StatusApp::new(&repos);
+        app.mode = ViewMode::PruneSelect;
+        draw(&mut app, 140, 40);
+        let (x, y) = row_cell(&app, 2); // /code/gamma, path missing
+        let t0 = Instant::now();
+        app.handle_mouse(left(x, y), t0);
+        app.handle_mouse(left(x, y), t0 + std::time::Duration::from_millis(150));
+        assert!(!app.selected[2]);
+        assert!(app.notice.is_some());
+    }
+
+    #[test]
+    fn two_slow_clicks_are_not_a_double_click() {
+        let repos = sample();
+        let mut app = StatusApp::new(&repos);
+        app.mode = ViewMode::PruneSelect;
+        draw(&mut app, 140, 40);
+        let (x, y) = row_cell(&app, 3);
+        let t0 = Instant::now();
+        app.handle_mouse(left(x, y), t0);
+        app.handle_mouse(left(x, y), t0 + std::time::Duration::from_millis(900));
+        assert!(!app.selected[3]);
+    }
+
+    #[test]
+    fn the_wheel_over_the_table_moves_the_selection_three_rows_and_stops_at_the_ends() {
+        let repos: Vec<RepoStatusEntry> = (0..12)
+            .map(|i| entry(&format!("/code/r{i:02}"), SkipReason::Candidate, 100, 90))
+            .collect();
+        let mut app = StatusApp::new(&repos);
+        draw(&mut app, 140, 40);
+        let (x, y) = row_cell(&app, 0);
+        let now = Instant::now();
+        app.handle_mouse(mouse_at(MouseEventKind::ScrollDown, x, y), now);
+        assert_eq!(app.table_state.selected(), Some(3));
+        for _ in 0..6 {
+            app.handle_mouse(mouse_at(MouseEventKind::ScrollDown, x, y), now);
+        }
+        assert_eq!(app.table_state.selected(), Some(11), "clamped, not wrapped");
+        app.handle_mouse(mouse_at(MouseEventKind::ScrollUp, x, y), now);
+        assert_eq!(app.table_state.selected(), Some(8));
+    }
+
+    #[test]
+    fn a_click_after_the_table_has_scrolled_hits_the_row_it_shows() {
+        let repos: Vec<RepoStatusEntry> = (0..40)
+            .map(|i| entry(&format!("/code/r{i:02}"), SkipReason::Candidate, 100, 90))
+            .collect();
+        let mut app = StatusApp::new(&repos);
+        app.table_state.select(Some(39));
+        draw(&mut app, 140, 30);
+        let offset = app.table_state.offset();
+        assert!(offset > 0, "the table should have scrolled to show row 39");
+        let (x, y) = row_cell(&app, 0);
+        app.handle_mouse(left(x, y), Instant::now());
+        assert_eq!(app.table_state.selected(), Some(offset));
+    }
+
+    #[test]
+    fn the_wheel_over_the_inspector_scrolls_it_and_leaves_the_selection_alone() {
+        let mut repos = sample();
+        // Enough bloat directories that the pane overflows a short terminal.
+        repos[0].bloat_dirs = (0..30)
+            .map(|i| crate::adapters::BloatDir {
+                name: format!("dir{i}"),
+                path: std::path::PathBuf::from(format!("/code/alpha/dir{i}")),
+                size_bytes: 1000,
+                shared_bytes: 0,
+            })
+            .collect();
+        let mut app = StatusApp::new(&repos);
+        draw(&mut app, 140, 24);
+        let insp = app
+            .inspector_area
+            .expect("wide terminal draws the inspector");
+        assert!(app.details_max_scroll > 0, "the content must overflow");
+        let (x, y) = (insp.x + 4, insp.y + 3);
+        let now = Instant::now();
+
+        app.handle_mouse(mouse_at(MouseEventKind::ScrollDown, x, y), now);
+        assert_eq!(app.details_scroll, 3);
+        assert_eq!(app.table_state.selected(), Some(0));
+        for _ in 0..50 {
+            app.handle_mouse(mouse_at(MouseEventKind::ScrollDown, x, y), now);
+        }
+        assert_eq!(app.details_scroll, app.details_max_scroll);
+        app.handle_mouse(mouse_at(MouseEventKind::ScrollUp, x, y), now);
+        assert_eq!(app.details_scroll, app.details_max_scroll - 3);
+
+        // Moving to another repository starts it at the top.
+        app.table_state.select(Some(1));
+        draw(&mut app, 140, 24);
+        assert_eq!(app.details_scroll, 0);
+    }
+
+    #[test]
+    fn nothing_is_scrolled_when_the_pointer_is_over_neither_pane() {
+        let repos = sample();
+        let mut app = StatusApp::new(&repos);
+        draw(&mut app, 140, 40);
+        let now = Instant::now();
+        app.handle_mouse(mouse_at(MouseEventKind::ScrollDown, 5, 0), now);
+        app.handle_mouse(mouse_at(MouseEventKind::ScrollDown, 5, 39), now);
+        assert_eq!(app.table_state.selected(), Some(0));
+        assert_eq!(app.details_scroll, 0);
+    }
+
+    #[test]
+    fn mouse_input_is_ignored_while_an_ignore_is_waiting_for_its_answer() {
+        let repos = sample();
+        let mut app = StatusApp::new(&repos);
+        draw(&mut app, 140, 40);
+        app.pending_ignore = Some((0, true));
+        let (x, y) = row_cell(&app, 2);
+        app.handle_mouse(left(x, y), Instant::now());
+        assert_eq!(app.table_state.selected(), Some(0));
     }
 }
