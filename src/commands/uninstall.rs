@@ -107,7 +107,9 @@ pub fn run(deep: bool, yes: bool) -> Result<()> {
         ));
     } else {
         output::print_info("Removing background daemon scheduler...");
-        if let Err(e) = crate::daemon::uninstall_daemon() {
+        if let Err(e) = output::while_waiting(true, "Removing the scheduled pass", || {
+            crate::daemon::uninstall_daemon()
+        }) {
             output::print_error(&format!("Background scheduler: {e:#}"));
             left_behind.push("the background scheduler".to_string());
         }

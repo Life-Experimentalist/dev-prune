@@ -55,7 +55,9 @@ pub fn run(offline: bool, install: bool, channels: bool, yes: bool) -> Result<()
         if reg.settings.update_check {
             // An explicit `devp update` always asks, regardless of when the last
             // automatic check ran — the user is standing there waiting for the answer.
-            match refresh_latest(reg) {
+            match output::while_waiting(true, "Checking for a newer release", || {
+                refresh_latest(reg)
+            }) {
                 Ok(latest) => {
                     report_comparison(&latest);
                     if compare_versions(constants::VERSION, &latest) == Some(Ordering::Less) {
@@ -161,7 +163,10 @@ pub fn check_now(registry: &mut Registry) -> bool {
         return false;
     }
 
-    match refresh_latest(registry) {
+    let asked = output::while_waiting(true, "Checking for a newer release", || {
+        refresh_latest(registry)
+    });
+    match asked {
         Ok(latest) => {
             report_comparison(&latest);
             if compare_versions(constants::VERSION, &latest) == Some(Ordering::Less) {
@@ -298,7 +303,9 @@ fn run_install() -> Result<()> {
     // Know before downloading whether there is anything to download. A failed check is
     // fatal here (unlike `devp update`): running an installer blind would "upgrade" to
     // the version already installed.
-    let latest = refresh_latest(&mut registry)?;
+    let latest = output::while_waiting(true, "Checking for a newer release", || {
+        refresh_latest(&mut registry)
+    })?;
     save_release_check(&registry);
     if compare_versions(constants::VERSION, &latest) != Some(Ordering::Less) {
         output::print_success(&format!(
@@ -331,7 +338,12 @@ fn install_latest(latest: &str) -> Result<()> {
     let managed = crate::setup::managed_exe_path().ok();
     let channel = Channel::detect_at(&exe, managed.as_deref());
 
-    match install_directly(latest, &exe, managed.as_deref(), channel) {
+    let installed = output::while_waiting(
+        true,
+        format!("Downloading and installing v{latest}"),
+        || install_directly(latest, &exe, managed.as_deref(), channel),
+    );
+    match installed {
         Ok(()) => {
             output::print_success(&format!("dev-prune v{latest} installed."));
             report_channel_bookkeeping(channel);
@@ -1060,7 +1072,12 @@ pub fn maybe_auto_update(registry: &Registry) {
         "Updating dev-prune v{} -> v{latest} …",
         constants::VERSION
     ));
-    match install_directly(latest, &exe, managed.as_deref(), channel) {
+    let installed = output::while_waiting(
+        true,
+        format!("Downloading and installing v{latest}"),
+        || install_directly(latest, &exe, managed.as_deref(), channel),
+    );
+    match installed {
         Ok(()) => {
             output::print_success(&format!("dev-prune v{latest} installed."));
             report_channel_bookkeeping(channel);

@@ -16,7 +16,11 @@ use crate::output;
 
 /// `devp installs [--json]`.
 pub fn run(json: bool) -> Result<()> {
-    let found = installs::discover_machine();
+    let found = output::while_waiting(
+        !json,
+        "Looking for copies of devp",
+        installs::discover_machine,
+    );
     if json {
         return crate::json::emit(&crate::json::installs_document(&found));
     }

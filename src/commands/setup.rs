@@ -72,6 +72,18 @@ fn run_status() -> Result<()> {
     output::print_header("dev-prune setup status");
     let registry = Registry::load()?;
 
+    // Both answers come from child processes (git, the OS scheduler) that can take
+    // seconds on a busy machine. Asked before the first line is printed, because a
+    // waiting line cannot share the terminal with a half-written one.
+    let (hooks, scheduler) =
+        output::while_waiting(true, "Checking the scheduled pass and Git hooks", || {
+            let hooks = hook::git_available().then(hook::state);
+            let scheduler = daemon::daemon_status()
+                .map(|s| s.to_string())
+                .unwrap_or_else(|e| format!("unknown ({e})"));
+            (hooks, scheduler)
+        });
+
     let alias = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|d| d.to_path_buf()))
@@ -130,10 +142,9 @@ fn run_status() -> Result<()> {
     );
 
     print!("  Git hooks:             ");
-    if !hook::git_available() {
-        println!("git is not on PATH");
-    } else {
-        match hook::state() {
+    match hooks {
+        None => println!("git is not on PATH"),
+        Some(state) => match state {
             Ok(HookState::Active) => println!("active"),
             Ok(HookState::Absent) => println!("not installed"),
             Ok(HookState::Chained { previous, drifted }) if drifted.is_empty() => {
@@ -148,15 +159,10 @@ fn run_status() -> Result<()> {
                 "core.hooksPath belongs to `{p}` (install in front of it with `devp hook install --chain`)"
             ),
             Err(e) => println!("unknown ({e})"),
-        }
+        },
     }
 
-    println!(
-        "  Background scheduler:  {}",
-        daemon::daemon_status()
-            .map(|s| s.to_string())
-            .unwrap_or_else(|e| format!("unknown ({e})"))
-    );
+    println!("  Background scheduler:  {scheduler}");
 
     println!();
     println!("  auto_setup  = {}", registry.settings.auto_setup);

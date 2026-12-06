@@ -1396,7 +1396,13 @@ pub fn auto_setup_if_due() {
 /// One integration pass for a machine that has already said yes, reported if it did
 /// anything.
 fn run_consented_pass(registry: &Registry) {
-    let Some(report) = ensure_integrations_if_enabled(registry) else {
+    // The scheduler and the hook shims are separate child processes, which is a few
+    // seconds of nothing on a machine that is busy or slow to answer.
+    let Some(report) =
+        output::while_waiting(true, "Setting up the scheduled pass and Git hooks", || {
+            ensure_integrations_if_enabled(registry)
+        })
+    else {
         // Suppressed. Stamp anyway, so a machine that opted out does not re-decide
         // this on every single command.
         //
