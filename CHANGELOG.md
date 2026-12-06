@@ -7,93 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-
-- **`devp config set enable_nx_turbo true`** lets dev-prune clean the Nx and Turborepo task
-  caches in idle monorepos: `.nx/cache` and `.nx/workspace-data` beside an `nx.json`, and
-  `.turbo/cache` beside a `turbo.json` or `turbo.jsonc`. They keep growing with every task a
-  monorepo runs, and the next `nx <target>` or `turbo run <task>` refills them. Because getting them back means running the tasks again rather than
-  downloading, the adapter ships switched off and waits for `build_idle_days` (45 by
-  default), like the other opt-in build adapters. `devp run --dry-run` names it when a
-  repository uses either tool and it is off. See
-  [Opt-in build adapters](docs/OPT_IN_BUILD_ADAPTERS.md#monorepo-task-caches).
-  - Nothing is claimed unless the config file is tracked in git, a JavaScript lockfile
-    sits beside the config file, and no file under the cache directories is tracked. If git
-    cannot answer, the repository is skipped.
-  - Only those three directories are claimed. Anything else under `.nx/` or `.turbo/`
-    (`.nx/installation`, `.turbo/config.json` and so on) is never touched, and neither is
-    any build output such as `dist/`.
-  - Neither `nx` nor `turbo` has to be installed, and nothing is executed to prove the
-    cache can come back.
-- **`devp config set enable_platformio true`** lets dev-prune clean the build and library
-  trees of idle PlatformIO projects: `.pio/build` beside a `platformio.ini`, and
-  `.pio/libdeps` too when that file declares `lib_deps`. Firmware projects rebuild from
-  source and refetch their libraries on the next `pio run`, so these directories are
-  safe to drop but slow to get back. The adapter ships switched off and waits for
-  `build_idle_days` (45 by default), like the other opt-in build adapters.
-  `devp run --dry-run` names it when a repository uses PlatformIO and it is off. See
-  [Opt-in build adapters](docs/OPT_IN_BUILD_ADAPTERS.md).
-  - Nothing is claimed unless `platformio.ini` is tracked in git and no file under the
-    claimed directories is tracked. If git cannot answer, the repository is skipped.
-  - `.pio` as a whole is never claimed, and neither are the legacy `.pioenvs` and
-    `.piolibdeps`. Anything else in `.pio` stays where it is.
-  - PlatformIO has no lockfile, so a `lib_deps` entry without a pinned version can come
-    back as a newer release. Pin the versions you depend on, and keep libraries you edit
-    by hand under `lib/` rather than in `.pio/libdeps`.
-  - `pio` does not have to be installed, and nothing is executed to prove the trees can
-    come back. A relocated `build_dir` or `libdeps_dir` is not followed.
-- **`devp config recommended --detected` now checks that the tools are installed.** It used
-  to turn on a build adapter whenever one of your repositories used it, even on a machine
-  with no Gradle or no `uv`. Now an adapter whose tooling is missing stays off and is listed
-  under **Left off: the tool is not installed here**, with one line naming what is missing
-  and the install command for your system (`winget`, `brew` or `apt`, or the official link
-  where there is no package). It is information only: nothing is run for you, and a switch
-  you turned on yourself stays on. `devp doctor` and the first-run screen print the same
-  line, as a note and never as a warning. On Windows the lookup honours `PATHEXT`, and the
-  Microsoft Store placeholder in `WindowsApps` does not count as Python.
-- **`devp run --dry-run --json` says what is missing.** Each entry under `recommendations`
-  now carries `tools_missing` (an array, empty when everything is installed) and
-  `install_hint` (a string, or `null`), so an AI tool can offer the install step instead of
-  guessing.
-- **A directory called `.remember` is never pruned.** No adapter finds it, no declaration can
-  name it, and a directory with a `.remember` directly inside it is left whole, in every
-  repository, with no setting to switch on.
-
-### Changed
-
-- **`prunable.exclude` now covers every adapter, not only declared directories.** Add a path
-  to it in `.devprune.json` and no adapter will prune that path, anything inside it, or a
-  directory that holds it, in `devp run`, `devp status` and `devp doctor`. It is still per
-  repository. This is how you keep a directory of your own that an adapter would otherwise
-  find.
-
-### Fixed
-
-- **Accepting a recommendation no longer overwrites what you set.** In the configurator,
-  `devp config recommended`, `devp setup` and the first-run screen, a map or list setting
-  such as `cache_max_gb` keeps every entry you have and gains only the ones you lack. A
-  yes-or-no or a number is replaced only while it still holds its default; one you changed
-  is kept, shown as "kept yours" in the configurator and listed under **Kept yours** in the
-  command output, with the advised value beside it. A value you set back to the default by
-  hand cannot be told from one you never touched, so it is replaced.
-
-- **`devp status` and `devp run` are fast again on projects that keep agent worktrees
-  inside them.** Checking whether a repository is idle read every file of every nested
-  checkout, so a project with a `.claude/worktrees` folder full of clones was walked
-  hundreds of thousands of files deep: one such project took over three minutes to appear
-  in `devp status`. Nested checkouts (submodules, nested clones, linked worktrees) are now
-  skipped, since they are repositories with their own activity and are tracked on their
-  own. The same project now answers in seconds. If you were relying on edits inside a
-  nested checkout to keep its parent from going idle, track the nested checkout with
-  `devp link` instead.
-
-### For contributors
-
-- `src/adapters/tooling.rs` holds the one table of what each of the 38 adapters needs on
-  `PATH`. The lookup is a pure function over a list of directories and `PATHEXT`, so tests use
-  a temporary directory of stub executables instead of the real environment.
-
-## [1.25.0] - 2026-12-06
+## [1.25.0] - 2026-12-07
 
 ### Added
 
@@ -162,6 +76,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keyboard-only views. The terminal is handed back on every way out, including an error
   or a panic.
 
+- **`devp config set enable_nx_turbo true`** lets dev-prune clean the Nx and Turborepo task
+  caches in idle monorepos: `.nx/cache` and `.nx/workspace-data` beside an `nx.json`, and
+  `.turbo/cache` beside a `turbo.json` or `turbo.jsonc`. They keep growing with every task a
+  monorepo runs, and the next `nx <target>` or `turbo run <task>` refills them. Because getting them back means running the tasks again rather than
+  downloading, the adapter ships switched off and waits for `build_idle_days` (45 by
+  default), like the other opt-in build adapters. `devp run --dry-run` names it when a
+  repository uses either tool and it is off. See
+  [Opt-in build adapters](docs/OPT_IN_BUILD_ADAPTERS.md#monorepo-task-caches).
+  - Nothing is claimed unless the config file is tracked in git, a JavaScript lockfile
+    sits beside the config file, and no file under the cache directories is tracked. If git
+    cannot answer, the repository is skipped.
+  - Only those three directories are claimed. Anything else under `.nx/` or `.turbo/`
+    (`.nx/installation`, `.turbo/config.json` and so on) is never touched, and neither is
+    any build output such as `dist/`.
+  - Neither `nx` nor `turbo` has to be installed, and nothing is executed to prove the
+    cache can come back.
+- **`devp config set enable_platformio true`** lets dev-prune clean the build and library
+  trees of idle PlatformIO projects: `.pio/build` beside a `platformio.ini`, and
+  `.pio/libdeps` too when that file declares `lib_deps`. Firmware projects rebuild from
+  source and refetch their libraries on the next `pio run`, so these directories are
+  safe to drop but slow to get back. The adapter ships switched off and waits for
+  `build_idle_days` (45 by default), like the other opt-in build adapters.
+  `devp run --dry-run` names it when a repository uses PlatformIO and it is off. See
+  [Opt-in build adapters](docs/OPT_IN_BUILD_ADAPTERS.md).
+  - Nothing is claimed unless `platformio.ini` is tracked in git and no file under the
+    claimed directories is tracked. If git cannot answer, the repository is skipped.
+  - `.pio` as a whole is never claimed, and neither are the legacy `.pioenvs` and
+    `.piolibdeps`. Anything else in `.pio` stays where it is.
+  - PlatformIO has no lockfile, so a `lib_deps` entry without a pinned version can come
+    back as a newer release. Pin the versions you depend on, and keep libraries you edit
+    by hand under `lib/` rather than in `.pio/libdeps`.
+  - `pio` does not have to be installed, and nothing is executed to prove the trees can
+    come back. A relocated `build_dir` or `libdeps_dir` is not followed.
+- **`devp config recommended --detected` now checks that the tools are installed.** It used
+  to turn on a build adapter whenever one of your repositories used it, even on a machine
+  with no Gradle or no `uv`. Now an adapter whose tooling is missing stays off and is listed
+  under **Left off: the tool is not installed here**, with one line naming what is missing
+  and the install command for your system (`winget`, `brew` or `apt`, or the official link
+  where there is no package). It is information only: nothing is run for you, and a switch
+  you turned on yourself stays on. `devp doctor` and the first-run screen print the same
+  line, as a note and never as a warning. On Windows the lookup honours `PATHEXT`, and the
+  Microsoft Store placeholder in `WindowsApps` does not count as Python.
+- **`devp run --dry-run --json` says what is missing.** Each entry under `recommendations`
+  now carries `tools_missing` (an array, empty when everything is installed) and
+  `install_hint` (a string, or `null`), so an AI tool can offer the install step instead of
+  guessing.
+- **A directory called `.remember` is never pruned.** No adapter finds it, no declaration can
+  name it, and a directory with a `.remember` directly inside it is left whole, in every
+  repository, with no setting to switch on.
+
 ### Changed
 
 - **Changing `check_interval_days` now changes the real schedule.** It used to edit the
@@ -172,6 +136,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   start time.
 - A removed Git worktree leaves the list a day after Git stops listing it, instead of
   waiting 30 days, and a drive that is not connected never counts as removed.
+
+- **`prunable.exclude` now covers every adapter, not only declared directories.** Add a path
+  to it in `.devprune.json` and no adapter will prune that path, anything inside it, or a
+  directory that holds it, in `devp run`, `devp status` and `devp doctor`. It is still per
+  repository. This is how you keep a directory of your own that an adapter would otherwise
+  find.
 
 ### Fixed
 
@@ -187,6 +157,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `devp doctor` and `devp caches` no longer say "the scheduled pass empties it" about an
   over-limit cache when the scheduler's `devpw.exe` is older than this release. They now
   name the version it runs and point at `devp update --install`.
+
+- **Accepting a recommendation no longer overwrites what you set.** In the configurator,
+  `devp config recommended`, `devp setup` and the first-run screen, a map or list setting
+  such as `cache_max_gb` keeps every entry you have and gains only the ones you lack. A
+  yes-or-no or a number is replaced only while it still holds its default; one you changed
+  is kept, shown as "kept yours" in the configurator and listed under **Kept yours** in the
+  command output, with the advised value beside it. A value you set back to the default by
+  hand cannot be told from one you never touched, so it is replaced.
+
+- **`devp status` and `devp run` are fast again on projects that keep agent worktrees
+  inside them.** Checking whether a repository is idle read every file of every nested
+  checkout, so a project with a `.claude/worktrees` folder full of clones was walked
+  hundreds of thousands of files deep: one such project took over three minutes to appear
+  in `devp status`. Nested checkouts (submodules, nested clones, linked worktrees) are now
+  skipped, since they are repositories with their own activity and are tracked on their
+  own. The same project now answers in seconds. If you were relying on edits inside a
+  nested checkout to keep its parent from going idle, track the nested checkout with
+  `devp link` instead.
 
 ### For contributors
 
@@ -208,6 +196,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   development-build guard recognises the test binary by that path component, so a renamed
   `CARGO_TARGET_DIR` makes `the_sweep_never_touches_a_development_build` delete the build
   under test.
+
+- `src/adapters/tooling.rs` holds the one table of what each of the 38 adapters needs on
+  `PATH`. The lookup is a pure function over a list of directories and `PATHEXT`, so tests use
+  a temporary directory of stub executables instead of the real environment.
 
 ## [1.24.0] - 2026-11-15
 
