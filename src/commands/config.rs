@@ -965,7 +965,7 @@ const SETTINGS: &[Setting] = &[
     Setting {
         key: "enable_nx_turbo",
         category: Category::BuildTrees,
-        since: "1.26.0",
+        since: "1.25.0",
         kind: Kind::Toggle,
         help: "Turn on the opt-in Nx and Turborepo adapter (.nx/cache, .nx/workspace-data and .turbo/cache come back by re-running the tasks).",
         plain: "Clean the Nx and Turborepo task caches too. The next `nx` or `turbo run` \
