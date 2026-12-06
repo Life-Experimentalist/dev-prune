@@ -172,7 +172,7 @@ prints the short version, `devp help <command>` is equivalent to `--help`.
   2. Evaluates repository inactivity (`git log` commit history + source `mtime` modification timestamps).
   3. Discovers every package-manager project in the repository — the root and up to `scan_depth` levels below it (six by default).
   4. Pre-verifies required package manager binaries (`npm`, `pnpm`, `uv`, `cargo`, `go`, etc.).
-  5. Calculates reclaimable disk space and launches interactive selection TUI (unless `-y` is passed).
+  5. Calculates reclaimable disk space and launches interactive selection TUI (unless `-y` is passed). The mouse works there too: a click moves the cursor to a row, a double click toggles its mark (the same as `Space`), and the wheel moves the cursor three rows at a time. See `DEV_PRUNE_NO_MOUSE` under `devp status`.
   6. Enforces two-tier lockfile safety with configurable command timeout (`command_timeout_secs`).
   7. Safely removes the directories each matching adapter owns (`node_modules`, `.venv`, `vendor`, `Pods` and the rest — one set per package manager, thirty-six of them).
   8. Only with `cache_auto_trim` on: after the prune, empties the Go build cache or the ccache cache if it is over `cache_limit_gib` ([details](#7-devp-caches---volume-volume---json--devp-caches-clear-manager)). `--dry-run` lists what it would empty and clears nothing. With `--json` the document gains a `cache_trim` key (see below).
@@ -369,6 +369,7 @@ reads unambiguously:
 - **Inactive repositories**: a repository whose drive is not connected is **inactive**. It is not scanned and is listed after the dashboard, one group per drive (`Inactive (drive E: not connected): 3 repositories`). It is never pruned, never dropped from the registry, and never starts the 30-day missing clock; when the drive returns it is ordinary again with its history untouched. The registry records each repository's volume identity the first time it sees it (serial number and file system on Windows, filesystem UUID on Linux, volume UUID on macOS), so a drive that comes back under a different letter or mount point is recognised and its entries are re-pointed with history, idle overrides and the enabled flag intact (`auto_follow_drives`, on by default, turns that off); a path that now belongs to a different volume is inactive too, never healthy. A filesystem with no UUID, and a network share, have no identity: they go inactive when unmounted and are not followed if they return elsewhere. A repository with no recorded volume is inactive only while its drive is absent. Just before each repository is pruned (and before a restore writes into it) the drive is asked again; if it is not the recorded one the repository is skipped with `drive for <repository> changed or is no longer connected, skipped`, which is not an error and does not change the exit code. A path under `\\wsl$` or `\\wsl.localhost` is never registered, scanned or pruned by a Windows devp ([where to run it](BACKGROUND_AUTOMATION.md#where-dev-prune-should-run)).
 - **Environment**:
   - `DEV_PRUNE_SCAN_THREADS` — overrides the status scan's thread count (clamped to 32; `1` forces a sequential scan). The automatic figure suits local disks; raise it on a network filesystem, where the scan waits on latency rather than on the CPU, and set it to `1` on a spinning disk, where fewer threads means less head thrashing and a genuinely faster scan. `devp caches` reads it too, but by default it uses only four to six threads for its walks, because those are metadata calls that more threads do not overlap.
+  - `DEV_PRUNE_NO_MOUSE`: set to any value to turn mouse support off in the dashboard and in the `devp run` picker. Mouse support needs the terminal to hand every click to `devp`, and while it does the terminal cannot select text by itself: to copy a path out of the dashboard, hold the terminal's bypass modifier (usually `Shift`) while dragging, or set this variable and keep the keyboard-only view. The terminal is released again on every way out of the view, including an error or a panic.
 - **Interactive TUI Keybindings**:
   | Key | Action |
   | :--- | :--- |
@@ -386,6 +387,16 @@ reads unambiguously:
   | `Tab` | Hide or show the inspector pane |
   | `Esc` | Leave Prune-Select mode, or exit from the browse view |
   | `q` / `Ctrl-C` | Exit the dashboard |
+
+  Mouse (off with `DEV_PRUNE_NO_MOUSE`):
+  | Mouse | Action |
+  | :--- | :--- |
+  | Click a row | Select it. Clicking the column header, a border or empty space does nothing |
+  | Double click a row | Toggle it, the same as `Space` (Prune-Select mode only; in Browse mode it just selects, so the mouse can never start a prune) |
+  | Wheel over the table | Move the selection three rows, stopping at the first and last row |
+  | Wheel over the inspector | Scroll the inspector three lines |
+
+  A double click is two clicks on the same row within 400 ms. The mouse is ignored while an `i` is waiting for its `y`.
 
   Choosing an active repository here does the same thing `devp run --ignore-idle` does:
   the idle threshold is a default, and the dashboard shows how long each repository has

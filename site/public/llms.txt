@@ -202,7 +202,10 @@ Debian, Ubuntu, Fedora, RHEL, Arch, NixOS and Alpine.
   paths and adapter names; all three change only what is shown, never the totals. `Tab`
   hides or shows the inspector pane: the selected repository's per-directory sizes, a
   26-week commit sparkline and the largest entries inside its bloat, beside the table at
-  110 columns or wider and below it on a narrower terminal at least 34 rows tall. `i` asks,
+  110 columns or wider and below it on a narrower terminal at least 34 rows tall. The mouse
+  works too: a click selects a row, a double click toggles it in Prune-Select mode and the
+  wheel moves the selection or scrolls the inspector; `DEV_PRUNE_NO_MOUSE=1` turns it off so
+  the terminal can select text again. `i` asks,
   then toggles `ignore` in the repository's `.devprune.json`. `--top N` lists only the N repositories with the most reclaimable
   space; the totals above the table still cover every registered repository. Above the
   table, once this machine has timed a restore with `devp restore --last-run`, `status`

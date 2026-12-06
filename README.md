@@ -425,7 +425,10 @@ toggles ignore for a repository, `q` exits. On a terminal at least 110 columns w
 inspector pane sits beside the table (below it on a narrower one with the rows to spare):
 the selected repository's per-directory sizes, root-commit identity, idle window, lifetime
 space saved, a sparkline of its commits over the last 26 weeks and the largest entries
-inside its bloat. `Tab` hides and shows it. Without a TTY, the same table is printed and
+inside its bloat. `Tab` hides and shows it. The mouse works as well: click a row to select
+it, double click to toggle it in Prune-Select mode, and use the wheel to move through the
+table or scroll the inspector. Mouse support stops the terminal selecting text by itself, so
+set `DEV_PRUNE_NO_MOUSE=1` if you would rather copy paths out of the dashboard. Without a TTY, the same table is printed and
 the command exits.
 
 </details>

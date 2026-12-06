@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The mouse works in `devp status` and in the `devp run` picker.** Click a row to
+  select it, double click to toggle its mark (the same as `Space`, so in the dashboard
+  that is in Prune-Select mode only; in Browse mode a double click just selects), and
+  use the wheel to move three rows at a time. In the dashboard the wheel also scrolls the
+  inspector when the pointer is over it, and a different repository starts it back at
+  the top. Clicks on the column header, the borders or empty space do nothing, and the
+  mouse is ignored while `i` is waiting for your `y`.
+- **`DEV_PRUNE_NO_MOUSE=1` turns the mouse off.** While a view captures the mouse, the
+  terminal cannot select text by itself: to copy a path out of the dashboard, hold your
+  terminal's bypass key (usually Shift) while dragging, or set this variable to keep the
+  keyboard-only views. The terminal is handed back on every way out, including an error
+  or a panic.
+
 ### Fixed
 
 - A registered folder that lost its `.git` no longer turns the scheduled pass red every
