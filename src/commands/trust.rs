@@ -173,7 +173,7 @@ impl TrustReport {
 /// Run the `trust` command.
 pub fn run(json_output: bool) -> Result<()> {
     let registry = Registry::load()?;
-    let mut report = build(&registry);
+    let mut report = build_with(&registry, !json_output);
     // Hashing every copy of devp on the machine and walking PATH for them took half a
     // minute on a busy one, between the machine rows and the report appearing.
     report.binaries = output::while_waiting(
@@ -378,10 +378,10 @@ fn machine_answers() -> (String, String) {
 /// before the first screen of the configurator can be drawn, so without this the wizard
 /// opens on an empty terminal for long enough to look hung. It is the shared waiting line,
 /// so it counts the time and keeps moving; a static line looked frozen after the first
-/// few seconds. Stderr only, and only when stderr is a terminal, so a piped `--json` run
-/// and a log file never collect it.
-fn with_progress<T>(work: impl FnOnce() -> T) -> T {
-    output::while_waiting(true, constants::READING_MACHINE, work)
+/// few seconds. Stderr only, and only when stderr is a terminal. `--json` passes
+/// `show: false`, because its stdout may be piped while stderr is still a terminal.
+fn with_progress<T>(show: bool, work: impl FnOnce() -> T) -> T {
+    output::while_waiting(show, constants::READING_MACHINE, work)
 }
 
 /// Assemble the report from the code's own guarantees and this machine's actual state.
@@ -390,9 +390,14 @@ fn with_progress<T>(work: impl FnOnce() -> T) -> T {
 /// declaration a new user reads and what `devp trust` prints later must be the same
 /// text, or one of them is a marketing claim.
 pub(crate) fn build(registry: &Registry) -> TrustReport {
+    build_with(registry, true)
+}
+
+/// [`build`], with the waiting line switched off for a caller that prints JSON.
+fn build_with(registry: &Registry, show_progress: bool) -> TrustReport {
     TrustReport {
         guarantees: guarantees(),
-        machine: machine_state(registry),
+        machine: machine_state(registry, show_progress),
         binaries: Vec::new(),
     }
 }
@@ -460,9 +465,9 @@ fn guarantees() -> Vec<TrustRow> {
 }
 
 /// Everything read back from this machine rather than asserted.
-fn machine_state(registry: &Registry) -> Vec<TrustRow> {
+fn machine_state(registry: &Registry, show_progress: bool) -> Vec<TrustRow> {
     let s = &registry.settings;
-    let (scheduler, hooks) = with_progress(machine_answers);
+    let (scheduler, hooks) = with_progress(show_progress, machine_answers);
     let mut rows = vec![
         TrustRow::new(
             "network",

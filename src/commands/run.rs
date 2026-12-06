@@ -989,7 +989,7 @@ fn run_registry(args: &RunArgs<'_>, filter: &AdapterFilter) -> Result<()> {
     let total_reclaimable: u64 = candidates.iter().map(|c| c.size_freed).sum();
 
     if !args.json {
-        report_binaries(&candidates);
+        report_binaries(&candidates, !args.daemon);
         report_candidates(&candidates);
         output::print_info(&i18n::tf(
             "run.reclaimable",
@@ -1738,13 +1738,14 @@ fn fail_if_blocked(blocked: &[PruneResult]) -> Result<()> {
 }
 
 /// Report which ecosystem binaries the pass will need and whether they are present.
-fn report_binaries(candidates: &[PruneResult]) {
+fn report_binaries(candidates: &[PruneResult], show_progress: bool) {
     let adapter_names: Vec<String> = candidates.iter().map(|c| c.adapter_name.clone()).collect();
     // Every package manager is asked for its version before the first line is printed.
-    let binary_statuses =
-        output::while_waiting(true, "Asking each package manager for its version", || {
-            adapters::scan_required_binaries(&adapter_names)
-        });
+    let binary_statuses = output::while_waiting(
+        show_progress,
+        "Asking each package manager for its version",
+        || adapters::scan_required_binaries(&adapter_names),
+    );
     if binary_statuses.is_empty() {
         return;
     }
