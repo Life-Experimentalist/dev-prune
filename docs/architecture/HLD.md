@@ -29,7 +29,7 @@ graph TD
         GlobalConfig["~/.config/dev-prune/registry.json"]
     end
 
-    subgraph Adapter_Layer ["Multi-Ecosystem Adapter Subsystem (excerpt of 36)"]
+    subgraph Adapter_Layer ["Multi-Ecosystem Adapter Subsystem (excerpt of 37)"]
         AdapterRegistry["Adapter Manager (src/adapters/mod.rs)"]
         NPM["npm Adapter"]
         PNPM["pnpm Adapter"]
