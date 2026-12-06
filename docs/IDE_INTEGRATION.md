@@ -266,7 +266,7 @@ that naming it directly is worth the ongoing upkeep. That is four small changes 
    markers.
 4. Mention the new value in `SKILL_LONG` in `src/help.rs` and in
    [`docs/CLI_REFERENCE.md`](CLI_REFERENCE.md) §13 — plus `site/public/llms.txt` and
-   the skill's own `SKILL.md`, which restate the list. A unit test in
+   the skill's `references/agent-rules.md`, which restate the list. A unit test in
    `src/commands/skill.rs` (`every_agent_value_is_named_in_the_ide_integration_doc`)
    fails `cargo test` if a variant's name is missing from this page, so a forgotten row
    here is caught before it ships — it does not check the other three files, or that
@@ -314,13 +314,17 @@ commands. `claude plugin details dev-prune` reports the whole cost:
 
 | | |
 | :--- | :--- |
-| Skills | `dev-prune` — the same `SKILL.md` the binary embeds |
-| Always on | ~110 tokens: the skill's name and description, so the agent knows it exists |
-| On invoke | ~20k tokens, paid only when the skill actually fires |
+| Skills | `dev-prune`, the same `SKILL.md` and `references/` folder the binary embeds |
+| Always on | The skill's name and description, so the agent knows it exists |
+| On invoke | The lean `SKILL.md`. Each `references/*.md` file is read only when a question needs it |
+
+The skill is two-tier on purpose: `SKILL.md` holds everyday use, the rules and the
+suggestions worth making unprompted, and the reference files hold the rest, so the cost of
+invoking it stays small. `claude plugin details dev-prune` reports the current figures.
 
 `.claude-plugin/plugin.json` points its `skills` field at `./.agents/skills/`, which is
-where the skill already lives — the same file `devp skill` exports and the same one
-`include_str!` compiles into the binary. There is no second copy to drift. Everything
+where the skill already lives: the same files `devp skill` exports and the same ones
+compiled into the binary. There is no second copy to drift. Everything
 else under `.agents/skills/` is git-ignored, so a clone carries exactly one skill.
 
 **The version field matters more than it looks.** `plugin.json` carries the release
@@ -332,8 +336,9 @@ that reason, the same way it reads the skill's own version stamp.
 **If `devp` is installed too, the skill is now on disk twice** — once at
 `~/.claude/skills/dev-prune/` from `devp skill` or `devp setup`, once from the plugin.
 That is not a collision; Claude Code namespaces plugin skills. But only one of the two
-tracks the binary you have: `devp skill` re-exports the version you installed, while the
-plugin follows `main`. Keep whichever matches how you got dev-prune.
+tracks the binary you have: devp keeps its own copy current (it is versioned with the
+crate, brought forward after an upgrade, repaired if a file is edited or deleted, and
+never replaced by an older one), while the plugin follows `main`. Keep whichever matches how you got dev-prune.
 
 ### A guardrail hook, if rules are not enough
 
