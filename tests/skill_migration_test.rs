@@ -169,11 +169,45 @@ fn the_scheduler_invocation_migrates_too() {
     let m = Machine::new();
     m.write_old_single_file(&m.agent);
 
-    // `--daemon` on a machine with nothing registered does nothing and still runs the
-    // maintenance, which is the property under test.
-    let _ = m.run(&["run", "--daemon"]);
+    // The exact arguments every scheduler registration carries (`src/daemon/`), on a
+    // machine with nothing registered. It does nothing and still runs the maintenance,
+    // which is the property under test.
+    let _ = m.run(&["run", "--yes", "--daemon"]);
 
     assert_current_layout(&m.agent);
+}
+
+#[test]
+fn auto_setup_off_in_the_config_still_maintains_an_existing_skill() {
+    let m = Machine::new();
+    assert!(
+        m.run(&["config", "set", "auto_setup", "false"])
+            .status
+            .success()
+    );
+    m.write_old_single_file(&m.config);
+    m.write_old_single_file(&m.agent);
+
+    assert!(m.run(&["stats"]).status.success());
+
+    assert_current_layout(&m.config);
+    assert_current_layout(&m.agent);
+}
+
+#[test]
+fn auto_setup_off_in_the_config_installs_nothing_where_there_is_no_skill() {
+    let m = Machine::new();
+    assert!(
+        m.run(&["config", "set", "auto_setup", "false"])
+            .status
+            .success()
+    );
+
+    assert!(m.run(&["stats"]).status.success());
+
+    assert!(!m.agent.exists());
+    assert!(!m.config.join("SKILL.md").exists());
+    assert!(!m.config.join("skill-manifest.json").exists());
 }
 
 #[test]
