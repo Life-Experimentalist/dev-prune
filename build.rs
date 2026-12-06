@@ -10,6 +10,9 @@
 // run it. None of this is a substitute for a signature, and it is not meant to be; it is
 // the part that costs nothing and was simply missing.
 
+#[path = "src/changelog.rs"]
+mod changelog;
+
 /// `asInvoker`, stated rather than assumed.
 ///
 /// The MSVC linker embeds no manifest of its own, and the absence of one means the
@@ -33,8 +36,25 @@ const APP_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="y
 </assembly>
 "#;
 
+/// Reads this version's headlines out of `CHANGELOG.md`, so the binary carries a few
+/// lines instead of the whole file (a quarter of a megabyte).
+///
+/// A missing changelog gives an empty list, not a failed build: the first-run screen just
+/// has no news to show.
+fn write_highlights() {
+    println!("cargo:rerun-if-changed=CHANGELOG.md");
+    println!("cargo:rerun-if-changed=src/changelog.rs");
+    let changelog = std::fs::read_to_string("CHANGELOG.md").unwrap_or_default();
+    let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR is set"))
+        .join("highlights.txt");
+    std::fs::write(out, changelog::headlines(&changelog, &version).join("\n"))
+        .expect("OUT_DIR is writable");
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=assets/icon.ico");
+    write_highlights();
 
     // Two different platforms are in play here, and both conditions are needed. The
     // `cfg` is the *host*: a build script is compiled for the machine running the build,

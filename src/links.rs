@@ -32,6 +32,21 @@ pub fn link(linked: bool, url: &str, text: &str) -> String {
     }
 }
 
+/// Whether `text` is a web address and nothing else.
+pub fn is_address(text: &str) -> bool {
+    text.starts_with("https://") && !text.contains(char::is_whitespace)
+}
+
+/// `text` as it is printed on a line: an address becomes a link to itself, anything else
+/// is left as it is.
+pub fn address(linked: bool, text: &str) -> String {
+    if is_address(text) {
+        link(linked, text, text)
+    } else {
+        text.to_string()
+    }
+}
+
 /// Whether stdout is a terminal that draws links. False for every pipe, redirect, CI log
 /// and `--json` consumer.
 pub fn stdout_draws_links() -> bool {
@@ -197,15 +212,30 @@ mod tests {
     #[test]
     fn only_a_terminal_known_to_draw_links_is_sent_them() {
         assert!(!environment_draws_links(environment(&[])));
-        assert!(!environment_draws_links(environment(&[("TERM", "xterm-256color")])));
-        assert!(environment_draws_links(environment(&[("WT_SESSION", "abc")])));
-        assert!(environment_draws_links(environment(&[("TERM_PROGRAM", "vscode")])));
+        assert!(!environment_draws_links(environment(&[(
+            "TERM",
+            "xterm-256color"
+        )])));
+        assert!(environment_draws_links(environment(&[(
+            "WT_SESSION",
+            "abc"
+        )])));
+        assert!(environment_draws_links(environment(&[(
+            "TERM_PROGRAM",
+            "vscode"
+        )])));
         assert!(!environment_draws_links(environment(&[(
             "TERM_PROGRAM",
             "Apple_Terminal"
         )])));
-        assert!(environment_draws_links(environment(&[("VTE_VERSION", "7600")])));
-        assert!(!environment_draws_links(environment(&[("VTE_VERSION", "4400")])));
+        assert!(environment_draws_links(environment(&[(
+            "VTE_VERSION",
+            "7600"
+        )])));
+        assert!(!environment_draws_links(environment(&[(
+            "VTE_VERSION",
+            "4400"
+        )])));
         assert!(!environment_draws_links(environment(&[
             ("TERM", "dumb"),
             ("WT_SESSION", "abc")
@@ -214,7 +244,10 @@ mod tests {
 
     #[test]
     fn the_override_beats_what_the_terminal_says_either_way() {
-        assert!(environment_draws_links(environment(&[("FORCE_HYPERLINK", "1")])));
+        assert!(environment_draws_links(environment(&[(
+            "FORCE_HYPERLINK",
+            "1"
+        )])));
         assert!(!environment_draws_links(environment(&[
             ("FORCE_HYPERLINK", "0"),
             ("WT_SESSION", "abc")

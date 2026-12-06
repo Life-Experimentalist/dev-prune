@@ -486,8 +486,14 @@ fn event_loop(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     state: &mut State<'_>,
 ) -> Result<Outcome> {
+    let linked = crate::links::stdout_draws_links();
     loop {
-        terminal.draw(|frame| render(frame, state))?;
+        terminal.draw(|frame| {
+            render(frame, state);
+            if linked {
+                link_declaration_addresses(frame.buffer_mut(), state);
+            }
+        })?;
 
         if !event::poll(Duration::from_millis(100))? {
             continue;
@@ -526,6 +532,44 @@ fn event_loop(
             return Ok(outcome);
         }
     }
+}
+
+/// Make each address drawn on the declaration clickable.
+///
+/// Longest first, so the repository address is never linked inside the longer one that
+/// begins with it.
+fn link_declaration_addresses(buf: &mut Buffer, state: &State<'_>) {
+    if state.screen != Screen::Declaration {
+        return;
+    }
+    let mut addresses: Vec<&str> = state
+        .session
+        .declaration
+        .iter()
+        .map(|d| d.state.as_str())
+        .filter(|s| crate::links::is_address(s))
+        .collect();
+    addresses.sort_by_key(|a| std::cmp::Reverse(a.len()));
+    addresses.dedup();
+    let area = buf.area;
+    for address in addresses {
+        crate::links::link_cells(buf, area, address, address);
+    }
+}
+
+/// Break `text` into lines of at most `width` cells, at spaces.
+fn wrap_words(text: &str, width: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match lines.last_mut() {
+            Some(line) if line.chars().count() + 1 + word.chars().count() <= width => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(word.to_string()),
+        }
+    }
+    lines
 }
 
 /// Take every recommendation at once and jump to the summary.
@@ -1348,6 +1392,7 @@ fn render_declaration(frame: &mut Frame, state: &mut State<'_>) {
         at += 1;
     }
 
+    let room = chunks[at].width.saturating_sub(2) as usize;
     let items: Vec<ListItem> = state
         .session
         .declaration
@@ -1360,6 +1405,46 @@ fn render_declaration(frame: &mut Frame, state: &mut State<'_>) {
                         .fg(Color::Cyan)
                         .add_modifier(Modifier::BOLD),
                 )));
+            }
+            // A line of news, wrapped under its dash.
+            if d.mark == '-' {
+                return ListItem::new(
+                    wrap_words(&d.state, room.saturating_sub(6).max(20))
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, text)| {
+                            Line::from(vec![
+                                Span::styled(if i == 0 { "  - " } else { "    " }, dim()),
+                                Span::raw(text),
+                            ])
+                        })
+                        .collect::<Vec<_>>(),
+                );
+            }
+            // Who made this and where it comes from. The address goes on a line of its
+            // own when it would not fit beside the label: cut short, a link is no longer
+            // the thing the reader was told to check.
+            if d.mark == '@' {
+                let label = crate::output::pad_display(&d.subject, 22);
+                let shown = if crate::links::is_address(&d.state) {
+                    dim().add_modifier(Modifier::UNDERLINED)
+                } else {
+                    dim()
+                };
+                if crate::links::is_address(&d.state) && 4 + 22 + 1 + d.state.chars().count() > room
+                {
+                    return ListItem::new(vec![
+                        Line::from(Span::raw(format!("    {label}"))),
+                        Line::from(vec![
+                            Span::raw("      "),
+                            Span::styled(d.state.clone(), shown),
+                        ]),
+                    ]);
+                }
+                return ListItem::new(Line::from(vec![
+                    Span::raw(format!("    {label} ")),
+                    Span::styled(d.state.clone(), shown),
+                ]));
             }
             let (mark_style, symbol) = match d.mark {
                 '!' => (Style::default().fg(Color::Yellow), "!"),
@@ -2248,6 +2333,91 @@ mod tests {
             .iter()
             .map(|cell| cell.symbol())
             .collect()
+    }
+
+    #[test]
+    fn an_address_too_long_for_its_label_gets_its_own_line_and_is_linked() {
+        let adapters: &[&'static str] = &["npm"];
+        let mut st = state(session(
+            vec![row("idle_days", Control::Number, "14")],
+            adapters,
+        ));
+        let long = "https://marketplace.visualstudio.com/items?itemName=VKrishna04.dev-prune";
+        let short = "https://www.npmjs.com/package/dev-prune";
+        let line = |mark: char, subject: &str, state: &str| DeclarationLine {
+            mark,
+            subject: subject.to_string(),
+            state: state.to_string(),
+        };
+        st.session.declaration = vec![
+            line('@', "VS Code Marketplace", long),
+            line('@', "npm", short),
+            line(
+                '-',
+                "",
+                "A headline long enough that it has to wrap onto a second line of the screen",
+            ),
+        ];
+        st.screen = Screen::Declaration;
+        let mut terminal =
+            Terminal::new(ratatui::backend::TestBackend::new(80, 30)).expect("test backend");
+        terminal
+            .draw(|frame| {
+                render(frame, &mut st);
+                link_declaration_addresses(frame.buffer_mut(), &st);
+            })
+            .expect("draw");
+        let buf = terminal.backend().buffer();
+
+        // What a reader sees on each row, with the link sequences taken back out.
+        let rows: Vec<String> = (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| {
+                        let symbol = buf[(x, y)].symbol();
+                        match symbol.strip_prefix("\x1b]8;id=") {
+                            Some(rest) => rest
+                                .split_once("\x1b\\")
+                                .and_then(|(_, after)| after.chars().next())
+                                .unwrap_or(' ')
+                                .to_string(),
+                            None => symbol.to_string(),
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        let at = rows
+            .iter()
+            .position(|r| r.contains("VS Code Marketplace"))
+            .expect("the label is drawn");
+        assert!(
+            !rows[at].contains("https://"),
+            "too long for the label's row: {}",
+            rows[at]
+        );
+        assert!(rows[at + 1].contains(long), "{}", rows[at + 1]);
+        assert!(
+            rows.iter().any(|r| r.contains("npm") && r.contains(short)),
+            "a short one stays beside its label"
+        );
+        let first = rows
+            .iter()
+            .position(|r| r.contains("A headline long enough"));
+        let last = rows
+            .iter()
+            .position(|r| r.contains("screen") && !r.contains("headline"));
+        assert!(
+            matches!((first, last), (Some(f), Some(l)) if l > f),
+            "a long headline wraps onto a second line:\n{}",
+            rows.join("\n")
+        );
+
+        let linked = (0..buf.area.height)
+            .flat_map(|y| (0..buf.area.width).map(move |x| (x, y)))
+            .filter(|&(x, y)| buf[(x, y)].symbol().starts_with("\x1b]8;"))
+            .count();
+        assert_eq!(linked, long.len() + short.len());
     }
 
     #[test]

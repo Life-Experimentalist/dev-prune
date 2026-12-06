@@ -1629,16 +1629,20 @@ fn run_wizard_tui(opened: Opened) -> Result<WizardEnd> {
     let anything_to_detect = RECOMMENDED
         .iter()
         .any(|r| is_switched_off_adapter(&registry.settings, r.key));
-    let in_use = if anything_to_detect && !registry.repositories.is_empty() {
-        output::print_info("Checking which build tools your registered repositories use...");
-        ecosystems_in_use(&registry)
+    // `Some(None)` is a machine with nothing registered. It offers no build tool at all
+    // rather than every one: game engines and the rest are for the people who have them.
+    let in_use = if anything_to_detect {
+        if !registry.repositories.is_empty() {
+            output::print_info("Checking which build tools your registered repositories use...");
+        }
+        Some(ecosystems_in_use(&registry))
     } else {
         None
     };
-    let unused = in_use
-        .as_ref()
-        .map(|used| unused_switches(&registry.settings, used))
-        .unwrap_or_default();
+    let unused = match &in_use {
+        Some(used) => unused_switches(&registry.settings, &used.clone().unwrap_or_default()),
+        None => BTreeSet::new(),
+    };
 
     // Grouped, not in the order of the table — the view draws a heading wherever the
     // category changes, so the order rows arrive in is the order they are read in.
@@ -1720,6 +1724,7 @@ fn run_wizard_tui(opened: Opened) -> Result<WizardEnd> {
             "and none of it is installed — `devp setup` installs it later".to_string(),
         ));
     }
+    declaration.extend(whats_new_lines(HIGHLIGHTS, crate::constants::VERSION));
     let outcome = crate::tui::config_view::run(ConfigSession {
         declaration,
         standing: NOTHING_DELETED_YET.to_string(),
@@ -1732,8 +1737,7 @@ fn run_wizard_tui(opened: Opened) -> Result<WizardEnd> {
         validate: &validate,
         title: "dev-prune configuration",
         uninvited: why.as_deref(),
-        detection_note: (anything_to_detect && in_use.is_none())
-            .then_some(crate::constants::NOTHING_TO_DETECT),
+        detection_note: matches!(in_use, Some(None)).then_some(crate::constants::NOTHING_TO_DETECT),
     })?;
 
     match outcome {
@@ -2145,40 +2149,80 @@ const NOTHING_DELETED_YET: &str =
 /// nobody publishes to teaches people to trust a name instead of a source, which is the
 /// exact habit this block exists to prevent.
 fn provenance_rows() -> Vec<(&'static str, String)> {
-    // Trimmed of the scheme so the longest line still fits an 80-column terminal beside
-    // a 26-cell label column; nothing here is a link to click.
-    let url = |u: &str| u.trim_start_matches("https://").to_string();
+    use crate::constants as c;
+    // One row per channel, each with the whole address. On a terminal that draws links
+    // the address is clickable, and on one that does not it is still the thing to copy:
+    // a label with the address hidden behind it is what a lookalike page would use.
+    let row = |subject: &'static str, state: &str| (subject, state.to_string());
     vec![
-        (
+        row(
             "What you are running",
-            format!(
-                "{} v{}",
-                crate::constants::APP_NAME,
-                crate::constants::VERSION
-            ),
+            &format!("{} v{}", c::APP_NAME, c::VERSION),
         ),
-        (
-            "Written by",
-            format!("{}, under Apache-2.0", crate::constants::AUTHOR),
-        ),
-        ("Source code", url(crate::constants::REPO_URL)),
-        (
-            "Official downloads",
-            format!("{} · GitHub releases", url(crate::constants::HOMEPAGE_URL)),
-        ),
-        (
-            "Package registries",
-            "crates.io · PyPI · npm, all named dev-prune".to_string(),
-        ),
-        (
-            "Editor extension",
-            "VS Code Marketplace · Open VSX".to_string(),
-        ),
-        (
-            "Any other source",
-            "is not a copy the author published".to_string(),
-        ),
+        row("Written by", &format!("{}, under Apache-2.0", c::AUTHOR)),
+        row("Author's page", c::PORTFOLIO_URL),
+        row("Source code", c::REPO_URL),
+        row(c::STAR_ROW_LABEL, c::REPO_URL),
+        row("Website", c::HOMEPAGE_URL),
+        row("GitHub releases", c::RELEASES_URL),
+        row("Linux, macOS installer", c::INSTALL_SH_URL),
+        row("Windows installer", c::INSTALL_PS1_URL),
+        row("crates.io", c::CRATES_URL),
+        row("PyPI", c::PYPI_URL),
+        row("npm", c::NPM_URL),
+        row("Homebrew tap", c::HOMEBREW_TAP_URL),
+        row("Scoop bucket", c::SCOOP_BUCKET_URL),
+        row("VS Code Marketplace", c::VSCODE_MARKETPLACE_URL),
+        row("Open VSX", c::OPENVSX_URL),
+        row("Any other source", "is not a copy the author published"),
     ]
+}
+
+/// The headlines of this version's changelog section, one a line, cut out of
+/// `CHANGELOG.md` by `build.rs` so the binary does not carry the rest of it.
+const HIGHLIGHTS: &str = include_str!(concat!(env!("OUT_DIR"), "/highlights.txt"));
+
+/// What is new in `version`, for the end of the declaration. Empty when the changelog had
+/// nothing for it, so the screen shows no heading over nothing.
+fn whats_new_lines(
+    highlights: &str,
+    version: &str,
+) -> Vec<crate::tui::config_view::DeclarationLine> {
+    use crate::tui::config_view::DeclarationLine;
+
+    let all: Vec<&str> = highlights.lines().filter(|l| !l.is_empty()).collect();
+    if all.is_empty() {
+        return Vec::new();
+    }
+    let line = |mark: char, subject: &str, state: &str| DeclarationLine {
+        mark,
+        subject: subject.to_string(),
+        state: state.to_string(),
+    };
+    let mut lines = vec![
+        line('#', "", ""),
+        line('#', &format!("New in {version}"), ""),
+    ];
+    for headline in all.iter().take(crate::constants::HIGHLIGHTS_SHOWN) {
+        lines.push(line('-', "", headline));
+    }
+    let more = all.len().saturating_sub(crate::constants::HIGHLIGHTS_SHOWN);
+    if more > 0 {
+        lines.push(line(
+            '-',
+            "",
+            &format!(
+                "and {more} more {} in the release notes",
+                if more == 1 { "change" } else { "changes" }
+            ),
+        ));
+    }
+    lines.push(line(
+        '@',
+        "Release notes",
+        &format!("{}{version}", crate::constants::RELEASE_NOTES_URL_PREFIX),
+    ));
+    lines
 }
 
 /// The declaration screen's contents: `devp trust`, shown before rather than after.
@@ -2208,7 +2252,7 @@ fn declaration_lines(
         provenance_rows()
             .into_iter()
             .map(|(subject, state)| DeclarationLine {
-                mark: ' ',
+                mark: '@',
                 subject: subject.to_string(),
                 state,
             }),
@@ -2254,10 +2298,27 @@ fn run_wizard_prompts(opened: Opened) -> Result<WizardEnd> {
         println!();
     }
     output::print_section("What this is, and where it came from");
+    let linked = crate::links::stdout_draws_links();
     for (subject, state) in provenance_rows() {
-        println!("    {}  {state}", output::pad_display(subject, 22));
+        println!(
+            "    {}  {}",
+            output::pad_display(subject, 22),
+            crate::links::address(linked, &state)
+        );
     }
     println!("    {}", crate::constants::LICENCE_NOTICE);
+    for line in whats_new_lines(HIGHLIGHTS, crate::constants::VERSION) {
+        match line.mark {
+            '#' if line.subject.is_empty() => println!(),
+            '#' => output::print_section(&line.subject),
+            '-' => println!("    - {}", line.state),
+            _ => println!(
+                "    {}  {}",
+                output::pad_display(&line.subject, 22),
+                crate::links::address(linked, &line.state)
+            ),
+        }
+    }
     println!();
 
     output::print_info("These are the defaults every run will use. Nothing has been changed yet.");
@@ -2822,6 +2883,78 @@ pub fn run_hook_toggle(path: Option<&str>, action: &str, chain: bool) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_provenance_rows_name_every_channel_with_its_whole_address() {
+        let rows = provenance_rows();
+        let address = |subject: &str| {
+            rows.iter()
+                .find(|(s, _)| *s == subject)
+                .map(|(_, state)| state.clone())
+                .unwrap_or_else(|| panic!("no row for {subject}"))
+        };
+        for (subject, expected) in [
+            ("Source code", crate::constants::REPO_URL),
+            (crate::constants::STAR_ROW_LABEL, crate::constants::REPO_URL),
+            ("Author's page", crate::constants::PORTFOLIO_URL),
+            ("GitHub releases", crate::constants::RELEASES_URL),
+            ("Linux, macOS installer", crate::constants::INSTALL_SH_URL),
+            ("Windows installer", crate::constants::INSTALL_PS1_URL),
+            ("crates.io", crate::constants::CRATES_URL),
+            ("PyPI", crate::constants::PYPI_URL),
+            ("npm", crate::constants::NPM_URL),
+            ("Homebrew tap", crate::constants::HOMEBREW_TAP_URL),
+            ("Scoop bucket", crate::constants::SCOOP_BUCKET_URL),
+            (
+                "VS Code Marketplace",
+                crate::constants::VSCODE_MARKETPLACE_URL,
+            ),
+            ("Open VSX", crate::constants::OPENVSX_URL),
+        ] {
+            assert_eq!(address(subject), expected);
+            assert!(crate::links::is_address(expected));
+        }
+        // Not published yet, and a list that names a channel nobody publishes to is the
+        // thing this block exists to prevent.
+        assert!(
+            !rows
+                .iter()
+                .any(|(s, _)| s.to_lowercase().contains("winget"))
+        );
+    }
+
+    #[test]
+    fn the_news_is_capped_and_ends_with_the_release_notes() {
+        let headlines = "one\ntwo\nthree\nfour\nfive\nsix\nseven\n";
+        let lines = whats_new_lines(headlines, "9.9.9");
+        let news: Vec<&str> = lines
+            .iter()
+            .filter(|l| l.mark == '-')
+            .map(|l| l.state.as_str())
+            .collect();
+        assert_eq!(
+            news,
+            [
+                "one",
+                "two",
+                "three",
+                "four",
+                "five",
+                "and 2 more changes in the release notes"
+            ]
+        );
+        let last = lines.last().expect("a release notes row");
+        assert_eq!(
+            last.state,
+            "https://github.com/Life-Experimentalist/dev-prune/releases/tag/v9.9.9"
+        );
+        assert!(lines.iter().any(|l| l.subject == "New in 9.9.9"));
+    }
+
+    #[test]
+    fn a_version_with_no_headlines_adds_nothing_to_the_screen() {
+        assert!(whats_new_lines("", "9.9.9").is_empty());
+    }
 
     #[test]
     fn every_recommended_build_tool_switch_names_an_opt_in_adapter() {

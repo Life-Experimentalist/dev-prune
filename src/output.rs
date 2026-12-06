@@ -672,7 +672,10 @@ fn split_art_line(line: &str) -> (&str, &str) {
 pub fn print_attribution() {
     use std::io::IsTerminal;
     if std::io::stdout().is_terminal() {
-        println!("{}", crate::constants::ATTRIBUTION_LINE.dimmed());
+        println!(
+            "{}",
+            crate::links::credit(crate::links::stdout_draws_links()).dimmed()
+        );
     }
 }
 

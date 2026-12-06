@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 pub mod adapters;
+#[cfg(test)]
+mod changelog;
 pub mod channel;
 pub mod commands;
 pub mod config;
@@ -15,6 +17,7 @@ pub mod history;
 pub mod i18n;
 pub mod installs;
 pub mod json;
+pub mod links;
 pub mod lock;
 pub mod output;
 pub mod parallel;

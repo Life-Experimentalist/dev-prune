@@ -22,9 +22,9 @@ pub fn headlines(changelog: &str, version: &str) -> Vec<String> {
     // The lead of the entry being read, for as long as its closing `**` has not turned
     // up: a long one wraps onto the next line.
     let mut open: Option<String> = None;
-    for line in lines.take_while(|line| {
-        !line.starts_with("## ") && !line.starts_with("### For contributors")
-    }) {
+    for line in lines
+        .take_while(|line| !line.starts_with("## ") && !line.starts_with("### For contributors"))
+    {
         if let Some(rest) = line.strip_prefix("- **") {
             open = Some(rest.to_string());
         } else if line.trim().is_empty() {

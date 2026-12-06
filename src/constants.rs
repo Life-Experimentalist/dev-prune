@@ -1166,6 +1166,55 @@ pub const STAR_SUGGESTION: &str =
 pub const LARGE_UNCAPPED_CACHE_GIB: u64 = 20;
 
 /// Shown on the suggestions screen when detection had no repository to look at.
-pub const NOTHING_TO_DETECT: &str = "No repositories are registered yet, so every build \
-tool is offered. Space unticks any you skip; `devp config recommended --detected` adds \
-back only what your repositories use.";
+pub const NOTHING_TO_DETECT: &str = "No repositories are registered yet, so no build tool \
+is switched on. Space turns one on; `devp config recommended --detected` adds the ones \
+your repositories use once they are registered.";
+
+/// The credit's address as [`ATTRIBUTION_LINE`] spells it, so the part of the line that
+/// is an address can be found again and linked.
+pub const ATTRIBUTION_REPO: &str = "github.com/Life-Experimentalist/dev-prune";
+
+/// The author's page, reached through a relay on the project site so this address keeps
+/// working if the portfolio itself ever moves. The relay is `site/public/portfolio/`.
+pub const PORTFOLIO_URL: &str = "https://devprune.vkrishna04.me/portfolio/";
+
+/// The crate's page on crates.io.
+pub const CRATES_URL: &str = "https://crates.io/crates/dev-prune";
+
+/// The package's page on PyPI.
+pub const PYPI_URL: &str = "https://pypi.org/project/dev-prune/";
+
+/// The package's page on npm.
+pub const NPM_URL: &str = "https://www.npmjs.com/package/dev-prune";
+
+/// The repository behind [`HOMEBREW_TAP`], which `brew tap` expects to be called
+/// `homebrew-tap`.
+pub const HOMEBREW_TAP_URL: &str = "https://github.com/Life-Experimentalist/homebrew-tap";
+
+/// Where one release's notes live. The tag is this, then the version.
+pub const RELEASE_NOTES_URL_PREFIX: &str =
+    "https://github.com/Life-Experimentalist/dev-prune/releases/tag/v";
+
+/// The label of the declaration screen's row that links the repository to star it.
+pub const STAR_ROW_LABEL: &str = "Star it on GitHub";
+
+/// How many of this version's changelog headlines the declaration screen shows.
+pub const HIGHLIGHTS_SHOWN: usize = 5;
+
+/// When set, `0` turns terminal hyperlinks off and anything else turns them on, whatever
+/// the terminal reports. For a terminal that draws links without saying so, or one that
+/// says so and prints the raw sequence.
+pub const ENV_FORCE_HYPERLINK: &str = "FORCE_HYPERLINK";
+
+/// Variables that only a terminal that draws OSC 8 hyperlinks sets: Windows Terminal,
+/// kitty, Konsole and DomTerm.
+pub const HYPERLINK_TERMINAL_MARKERS: &[&str] = &[
+    "WT_SESSION",
+    "KITTY_WINDOW_ID",
+    "KONSOLE_VERSION",
+    "DOMTERM",
+];
+
+/// `TERM_PROGRAM` values of terminals that draw OSC 8 hyperlinks.
+pub const HYPERLINK_TERM_PROGRAMS: &[&str] =
+    &["iTerm.app", "WezTerm", "vscode", "ghostty", "Hyper"];
