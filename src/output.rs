@@ -332,7 +332,7 @@ fn draw_waiting(
 }
 
 /// Print without writing through a waiting line that is on screen.
-fn clear_of_waiting_line(print: impl FnOnce()) {
+pub(crate) fn clear_of_waiting_line(print: impl FnOnce()) {
     let bar = WAITING_ON_SCREEN
         .lock()
         .unwrap_or_else(PoisonError::into_inner)

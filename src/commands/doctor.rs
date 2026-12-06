@@ -82,18 +82,18 @@ struct Findings {
 impl Findings {
     /// A check that passed.
     fn ok(&mut self, label: &str, detail: &str) {
-        println!("  {label:<22} {} {detail}", "✓".green());
+        output::clear_of_waiting_line(|| println!("  {label:<22} {} {detail}", "✓".green()));
     }
 
     /// Something to be aware of that is not stopping anything working.
     fn warn(&mut self, label: &str, detail: &str) {
-        println!("  {label:<22} {} {detail}", "!".yellow());
+        output::clear_of_waiting_line(|| println!("  {label:<22} {} {detail}", "!".yellow()));
         self.warnings.push(format!("{label}: {detail}"));
     }
 
     /// Something that is actually broken.
     fn problem(&mut self, label: &str, detail: &str) {
-        println!("  {label:<22} {} {detail}", "✗".red());
+        output::clear_of_waiting_line(|| println!("  {label:<22} {} {detail}", "✗".red()));
         self.problems.push(format!("{label}: {detail}"));
     }
 
@@ -122,12 +122,14 @@ impl Findings {
 
     /// A fact with no verdict attached.
     fn note(&self, label: &str, detail: &str) {
-        println!("  {label:<22}   {detail}");
+        output::clear_of_waiting_line(|| println!("  {label:<22}   {detail}"));
     }
 
     fn section(&self, title: &str) {
-        println!();
-        println!("{}", title.bold());
+        output::clear_of_waiting_line(|| {
+            println!();
+            println!("{}", title.bold());
+        });
     }
 }
 
@@ -208,23 +210,39 @@ fn check_installation(fix: bool) -> Result<()> {
     output::print_header("dev-prune doctor");
     let mut f = Findings::default();
 
+    // One waiting line for the whole report, renamed as each check starts. Asking the OS
+    // scheduler and probing every package manager each take seconds on a busy machine,
+    // and the findings print as they land, so without this the report stops mid-page
+    // with nothing to say whether it is still working. The findings print through
+    // `clear_of_waiting_line`, so they land above the line instead of through it.
+    let waiting = output::Waiting::start(true, "Checking the dev-prune binary");
     check_binary(&mut f);
+    waiting.say("Checking how devp was installed");
     check_install_channel(&mut f);
+    waiting.say("Looking for other copies of devp");
     check_other_copies(&mut f);
+    waiting.say("Reading the configuration");
     let registry = check_configuration(&mut f);
     check_registry_writer(&mut f);
+    waiting.say("Asking the scheduler and Git for their hooks");
     check_integrations(&mut f, registry.as_ref());
     // One scan for the two sections that need it. It sizes every registered repository,
-    // which is by far the slowest part of this command.
+    // which is by far the slowest part of this command. It draws its own progress bar,
+    // and two live lines cannot share the terminal, so the waiting line steps aside.
+    drop(waiting);
     let scan = registry
         .as_ref()
         .filter(|r| r.repo_count() > 0)
         .map(scan_registry)
         .unwrap_or_default();
+    let waiting = output::Waiting::start(true, "Asking each package manager for its version");
     check_package_managers(&mut f, registry.as_ref(), &scan);
+    waiting.say("Checking the registry");
     check_registry_health(&mut f, registry.as_ref(), &scan);
+    waiting.say("Checking for a newer release");
     check_release_state(&mut f, registry.as_ref());
     check_cache_limit(&mut f, registry.as_ref());
+    drop(waiting);
 
     if fix && !f.fixes.is_empty() {
         return apply_repairs(&f, registry.as_ref());

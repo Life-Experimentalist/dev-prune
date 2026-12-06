@@ -237,7 +237,7 @@ pub const DEFAULT_AUTO_FOLLOW_DRIVES: bool = true;
 /// Shown while `devp trust` and the configurator ask the OS about the scheduler and
 /// Git hooks, then overwritten in place. Kept here because its width is what the
 /// erase writes over, so the two must not be able to drift apart.
-pub const READING_MACHINE: &str = "Reading this machine (scheduler, Git hooks)...";
+pub const READING_MACHINE: &str = "Reading this machine (scheduler, Git hooks)";
 
 /// Default interval in days between background daemon prune runs.
 pub const DEFAULT_CHECK_INTERVAL_DAYS: u64 = 2;

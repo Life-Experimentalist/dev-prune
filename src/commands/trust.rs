@@ -174,7 +174,13 @@ impl TrustReport {
 pub fn run(json_output: bool) -> Result<()> {
     let registry = Registry::load()?;
     let mut report = build(&registry);
-    report.binaries = binaries(registry.latest_known_version.as_deref());
+    // Hashing every copy of devp on the machine and walking PATH for them took half a
+    // minute on a busy one, between the machine rows and the report appearing.
+    report.binaries = output::while_waiting(
+        !json_output,
+        "Hashing the copies of devp on this machine",
+        || binaries(registry.latest_known_version.as_deref()),
+    );
 
     if json_output {
         return json::emit(&json::trust_document(&report));
@@ -368,32 +374,14 @@ fn machine_answers() -> (String, String) {
 
 /// Say what is happening while [`machine_answers`] blocks, and erase it afterwards.
 ///
-/// Asking Windows for a scheduled task costs a second on its own, and it happens before
-/// the first screen of the configurator can be drawn — so without this the wizard opens
-/// on an empty terminal for long enough to look hung. Stderr, so a piped `--json` run is
-/// unaffected, and only when stderr is a terminal, so a log file never collects it.
+/// Asking Windows for a scheduled task can take seconds on a busy machine, and it happens
+/// before the first screen of the configurator can be drawn, so without this the wizard
+/// opens on an empty terminal for long enough to look hung. It is the shared waiting line,
+/// so it counts the time and keeps moving; a static line looked frozen after the first
+/// few seconds. Stderr only, and only when stderr is a terminal, so a piped `--json` run
+/// and a log file never collect it.
 fn with_progress<T>(work: impl FnOnce() -> T) -> T {
-    use std::io::{IsTerminal, Write};
-
-    let mut err = std::io::stderr();
-    let show = err.is_terminal();
-    if show {
-        let _ = write!(err, "{}", constants::READING_MACHINE);
-        let _ = err.flush();
-    }
-    let value = work();
-    if show {
-        // Carriage return and overwrite rather than an erase sequence: this runs before
-        // the alternate screen is entered, on terminals that predate it.
-        let _ = write!(
-            err,
-            "\r{:width$}\r",
-            "",
-            width = constants::READING_MACHINE.chars().count()
-        );
-        let _ = err.flush();
-    }
-    value
+    output::while_waiting(true, constants::READING_MACHINE, work)
 }
 
 /// Assemble the report from the code's own guarantees and this machine's actual state.
