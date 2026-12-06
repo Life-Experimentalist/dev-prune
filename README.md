@@ -32,7 +32,7 @@ gigabytes hostage for a build you are not running.
 
 `dev-prune` finds those directories across every Git repository you register, and deletes
 them — but only after proving the exact command that puts them back would succeed. It
-knows thirty-seven package managers, not just the obvious four: Composer, Bundler, Mix,
+knows thirty-eight package managers, not just the obvious four: Composer, Bundler, Mix,
 CocoaPods and Terraform are as first-class as npm and pip. It is one Rust program,
 installs its own background schedule, and answers to two names you type — `dev-prune` and
 `devp` — alongside a third, windowless build, `devpw`, that exists only so the Windows
@@ -728,6 +728,7 @@ Adapters detect the project, verify the lockfile, and own the bloat directories:
 | **Cabal** (Haskell) *(opt-in)* | `cabal.project`                                               | `dist-newstyle`                            | `cabal.project` declares its `packages` — a lone `*.cabal` file is never claimed                                  | *(rebuilt by the next `cabal build`)*                     |
 | **sbt** (Scala) *(opt-in)*    | `build.sbt`                                                   | `target`, `project/target`                 | `build.sbt` carries a setting, or `project/build.properties` pins `sbt.version`                                   | *(rebuilt by the next `sbt compile`)*                     |
 | **Nx / Turborepo** *(opt-in)* | `nx.json`, `turbo.json`, `turbo.jsonc`                        | `.nx/cache`, `.nx/workspace-data`, `.turbo/cache` | The config file is tracked in git, a JS lockfile is present, and nothing under the cache is tracked               | *(recomputed by the next `nx` or `turbo run`)*            |
+| **PlatformIO** *(opt-in)*     | `platformio.ini`                                              | `.pio/build`, and `.pio/libdeps` when `lib_deps` is declared | `platformio.ini` tracked in Git, nothing tracked under the claimed directories; the rest of `.pio` is never touched |
 | **pycache** (Python)          | Python files (`*.py`, `pyproject.toml`)                       | `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache` | Source Python files present — safe bytecode/linter caches                           | *(regenerated automatically on next test/execution run)*  |
 | **Godot** *(opt-in)*          | `project.godot`                                               | `.godot`, `.import`                        | `project.godot` present with engine configuration                                                                  | *(re-imported automatically on next editor launch)*       |
 | **Unity** *(opt-in)*          | `ProjectSettings/ProjectVersion.txt`                          | `Library`                                  | Project version file present and readable                                                                          | *(re-imported automatically on next editor launch)*       |
@@ -738,14 +739,14 @@ Adapters detect the project, verify the lockfile, and own the bloat directories:
 A required binary that is missing is a reason to skip, never a reason to delete: if `npm`
 is not on `PATH`, the `node_modules` it owns is left exactly where it is.
 
-The nineteen build-tool adapters ship **disabled**, because a build tree is regenerated
+The twenty build-tool adapters ship **disabled**, because a build tree is regenerated
 by recompiling, not downloading — it costs more to get back. `devp config set
 enable_cargo true` / `enable_gradle true` / `enable_maven true` / `enable_swift true` /
 `enable_dart true` / `enable_mix_build true` / `enable_vcpkg true` /
 `enable_cmake_build true` / `enable_dotnet_build true` / `enable_godot true` /
 `enable_unity true` / `enable_unreal true` / `enable_defold true` /
 `enable_cocos true` / `enable_zig true` / `enable_stack true` /
-`enable_cabal true` / `enable_sbt true` / `enable_nx_turbo true` switches them on, and their candidates wait for
+`enable_cabal true` / `enable_sbt true` / `enable_nx_turbo true` / `enable_platformio true` switches them on, and their candidates wait for
 `build_idle_days` (45 by default), applied as the *maximum* of it and `idle_days` — the
 build-tool gate only ever makes pruning later, never earlier.
 
@@ -896,12 +897,12 @@ once on a first install — so the defaults are something you agreed to rather t
 inherited — and again after an upgrade adds a setting you have never been shown.
 
 If you already know what you want, `devp config recommended` is the one-command version:
-it turns on the nineteen adapters and build trees that are off by default because they are
+it turns on the twenty adapters and build trees that are off by default because they are
 not universally wanted, and leaves `allow_manifest_rewrite` — the one recommendation
 that edits files Git tracks — named, explained and off unless you add
 `--with-cautious`. `devp config show` lists whatever you have not taken yet.
 
-Forty-two settings, in the seven groups the configurator asks them in — the order the
+Forty-three settings, in the seven groups the configurator asks them in — the order the
 decisions actually arrive in. Every key, with its full description and range, is in the
 [CLI reference](docs/CLI_REFERENCE.md#8-devp-config-action).
 
@@ -935,7 +936,7 @@ rather than downloading. That is the whole reason each one is a switch.
 
 | Key | Default | Meaning |
 | :--- | :---: | :--- |
-| `enable_cargo` … `enable_nx_turbo` | `false` | Turn on an opt-in build-tool adapter; `build_idle_days` (`45`) gates all nineteen |
+| `enable_cargo` … `enable_platformio` | `false` | Turn on an opt-in build-tool adapter; `build_idle_days` (`45`) gates all twenty |
 
 **Shared download caches** — one key, because the cap only ever marks.
 
@@ -1139,7 +1140,7 @@ Full decision flow: [docs/BACKGROUND_AUTOMATION.md](docs/BACKGROUND_AUTOMATION.m
 
 |                                           |       `dev-prune`        |      `kondo`      | `npkill` | `cargo-clean-all` | `pyclean` |   `git clean`   | `dust` / `ncdu` | BleachBit |
 | :---------------------------------------- | :----------------------: | :---------------: | :------: | :---------------: | :-------: | :-------------: | :-------------: | :-------: |
-| Package managers                          |          **36**          | ~20 project types |   Node   |       Rust        |  Python   | untracked files |        —        | OS caches |
+| Package managers                          |          **38**          | ~20 project types |   Node   |       Rust        |  Python   | untracked files |        —        | OS caches |
 | Many projects per repository              |          **✓**           |         ✓         |    ✗     |         ✗         |     ✗     |       n/a       |       n/a       |     ✗     |
 | `.git` boundary enforced                  |          **✓**           |         ✗         |    ✗     |         ✓         |     ✗     |        ✓        |        ✗        |     ✗     |
 | Lockfile verified before deleting         |          **✓**           |         ✗         |    ✗     |         ✗         |     ✗     |        ✗        |        ✗        |     ✗     |

@@ -1355,3 +1355,17 @@ pub const HYPERLINK_TERM_PROGRAMS: &[&str] =
 /// How long a wait may last before it is announced, in milliseconds. Shorter work stays
 /// quiet; anything past about half a second starts to look stuck.
 pub const WAITING_DELAY_MILLIS: u64 = 400;
+
+/// The file that makes a directory a PlatformIO project, and the only thing the
+/// PlatformIO adapter detects on.
+pub const PLATFORMIO_CONFIG: &str = "platformio.ini";
+
+/// PlatformIO's default compiler output, one directory per environment inside it.
+pub const PLATFORMIO_BUILD_DIR: &str = ".pio/build";
+
+/// PlatformIO's default per-environment library install directory, filled from `lib_deps`.
+pub const PLATFORMIO_LIBDEPS_DIR: &str = ".pio/libdeps";
+
+/// The `platformio.ini` option that lists the libraries to install. Without it a
+/// `.pio/libdeps` directory holds nothing the configuration can recreate.
+pub const PLATFORMIO_LIB_DEPS_KEY: &str = "lib_deps";

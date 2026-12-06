@@ -18,7 +18,7 @@ Each entry says what you get from reading it.
 | [Install guide](RELEASES_AND_MANUAL_INSTALL.md) | The one-liner installers and their options, manual installs of the release binaries, and building from source. |
 | [Install channels](DISTRIBUTION.md) | Every way to install (shell, PowerShell, npm, PyPI, Cargo, Homebrew, Scoop, WinGet) and what each one ships. |
 | [Background automation](BACKGROUND_AUTOMATION.md) | What `devp setup` installs: the OS schedulers (Task Scheduler, LaunchAgent, systemd timers) and the Git hooks, and how to turn them off. |
-| [Opt-in build adapters](OPT_IN_BUILD_ADAPTERS.md) | The nineteen adapters that ship switched off (compilers, build tools, monorepo task caches, game engine caches), and why they are a separate class. |
+| [Opt-in build adapters](OPT_IN_BUILD_ADAPTERS.md) | The twenty adapters that ship switched off (compilers, build tools, monorepo task caches, game engine caches), and why they are a separate class. |
 | [IDE and editor integration](IDE_INTEGRATION.md) | Schema IntelliSense and the extension for `.devprune.json`, and the Claude Code plugin marketplace this repository doubles as. |
 | [Set up with an AI assistant](AI_SETUP_PROMPT.md) | A copy-paste prompt that has Claude Code, Cursor, Copilot or any terminal-capable agent install and configure dev-prune for you. |
 | [Privacy and network policy](PRIVACY.md) | What dev-prune sends over the network (almost nothing), and how to check that yourself. |

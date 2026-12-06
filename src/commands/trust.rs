@@ -1042,6 +1042,7 @@ fn opt_in_adapters(registry: &Registry) -> Vec<&'static str> {
         ("cabal", s.enable_cabal),
         ("sbt", s.enable_sbt),
         ("nx_turbo", s.enable_nx_turbo),
+        ("platformio", s.enable_platformio),
     ]
     .into_iter()
     .filter_map(|(name, on)| on.then_some(name))

@@ -39,6 +39,7 @@ pub mod nx_turbo;
 pub mod pdm;
 pub mod pipenv;
 pub mod pixi;
+pub mod platformio;
 pub mod pnpm;
 pub mod poetry;
 pub mod pycache;
@@ -198,7 +199,7 @@ pub trait PackageManager: Send + Sync {
     ///
     /// Adapters whose directory is compiler output answer `true` — cargo, gradle,
     /// maven, swift, dart, mix_build, vcpkg, cmake_build, dotnet_build, godot,
-    /// unity, unreal, defold, cocos, zig, stack, cabal, sbt and nx_turbo.
+    /// unity, unreal, defold, cocos, zig, stack, cabal, sbt, nx_turbo and platformio.
     /// Theirs come back by
     /// recompiling the project, which costs far
     /// more than a dependency reinstall, so nobody should find them deleted without
@@ -279,6 +280,7 @@ pub fn get_all_adapters() -> Vec<Box<dyn PackageManager>> {
         Box::new(cabal::Cabal),
         Box::new(sbt::Sbt),
         Box::new(nx_turbo::NxTurbo),
+        Box::new(platformio::PlatformIo),
     ]
 }
 
@@ -352,6 +354,9 @@ fn opt_in_enabled() -> &'static [String] {
                 if r.settings.enable_nx_turbo {
                     names.push("nx_turbo".to_string());
                 }
+                if r.settings.enable_platformio {
+                    names.push("platformio".to_string());
+                }
                 names
             })
             .unwrap_or_default()
@@ -415,7 +420,7 @@ pub const ADAPTER_GROUPS: &[(&str, &[&str])] = &[
     ("Elixir", &["mix", "mix_build"]),
     ("Infrastructure", &["terraform"]),
     ("Dart & Flutter", &["dart"]),
-    ("C & C++", &["vcpkg", "cmake_build"]),
+    ("C & C++", &["vcpkg", "cmake_build", "platformio"]),
     (".NET", &["dotnet_build"]),
     ("Zig", &["zig"]),
     ("Haskell", &["stack", "cabal"]),
@@ -1711,7 +1716,7 @@ pub(crate) fn python_runtime_available(tag: &str) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-const NO_RESTORE_BINARY: [&str; 19] = [
+const NO_RESTORE_BINARY: [&str; 20] = [
     "venv",
     "gradle",
     "maven",
@@ -1731,6 +1736,7 @@ const NO_RESTORE_BINARY: [&str; 19] = [
     "cabal",
     "sbt",
     "nx_turbo",
+    "platformio",
 ];
 
 /// Adapters whose executable is not called what the adapter is called.
@@ -1748,7 +1754,7 @@ pub fn adapter_binary(adapter: &str) -> &str {
 ///
 /// `devp doctor` naming a missing manager without saying how to get it is a finding the
 /// reader has to go and research; every other finding it prints carries its own repair.
-const INSTALL_HINTS: [(&str, &str); 31] = [
+const INSTALL_HINTS: [(&str, &str); 32] = [
     ("npm", "ships with Node.js — https://nodejs.org"),
     (
         "pnpm",
@@ -1818,6 +1824,10 @@ const INSTALL_HINTS: [(&str, &str); 31] = [
     ("venv", "https://www.python.org/downloads/"),
     ("pycache", "https://www.python.org/downloads/"),
     ("mix_build", "https://elixir-lang.org/install.html"),
+    (
+        "platformio",
+        "`pip install platformio`, or https://platformio.org/install/cli",
+    ),
 ];
 
 /// How to install the manager behind `adapter`, if there is a one-line answer.
@@ -1942,6 +1952,7 @@ mod tests {
                 "maven",
                 "mix_build",
                 "nx_turbo",
+                "platformio",
                 "sbt",
                 "stack",
                 "swift",

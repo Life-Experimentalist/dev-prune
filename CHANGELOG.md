@@ -25,6 +25,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     any build output such as `dist/`.
   - Neither `nx` nor `turbo` has to be installed, and nothing is executed to prove the
     cache can come back.
+- **`devp config set enable_platformio true`** lets dev-prune clean the build and library
+  trees of idle PlatformIO projects: `.pio/build` beside a `platformio.ini`, and
+  `.pio/libdeps` too when that file declares `lib_deps`. Firmware projects rebuild from
+  source and refetch their libraries on the next `pio run`, so these directories are
+  safe to drop but slow to get back. The adapter ships switched off and waits for
+  `build_idle_days` (45 by default), like the other opt-in build adapters.
+  `devp run --dry-run` names it when a repository uses PlatformIO and it is off. See
+  [Opt-in build adapters](docs/OPT_IN_BUILD_ADAPTERS.md).
+  - Nothing is claimed unless `platformio.ini` is tracked in git and no file under the
+    claimed directories is tracked. If git cannot answer, the repository is skipped.
+  - `.pio` as a whole is never claimed, and neither are the legacy `.pioenvs` and
+    `.piolibdeps`. Anything else in `.pio` stays where it is.
+  - PlatformIO has no lockfile, so a `lib_deps` entry without a pinned version can come
+    back as a newer release. Pin the versions you depend on, and keep libraries you edit
+    by hand under `lib/` rather than in `.pio/libdeps`.
+  - `pio` does not have to be installed, and nothing is executed to prove the trees can
+    come back. A relocated `build_dir` or `libdeps_dir` is not followed.
 - **`devp config recommended --detected` now checks that the tools are installed.** It used
   to turn on a build adapter whenever one of your repositories used it, even on a machine
   with no Gradle or no `uv`. Now an adapter whose tooling is missing stays off and is listed
@@ -72,7 +89,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### For contributors
 
-- `src/adapters/tooling.rs` holds the one table of what each of the 37 adapters needs on
+- `src/adapters/tooling.rs` holds the one table of what each of the 38 adapters needs on
   `PATH`. The lookup is a pure function over a list of directories and `PATHEXT`, so tests use
   a temporary directory of stub executables instead of the real environment.
 

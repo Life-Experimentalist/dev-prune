@@ -124,10 +124,10 @@ deleting anything at all, and without a terminal the run exits with an error nam
 `--yes` rather than waiting on a prompt. Adapter names for `--only`/`--skip` are: npm, pnpm, yarn, bun, deno, uv, \
 poetry, pdm, pipenv, venv, pycache, pixi, cargo, go, composer, bundler, cocoapods, mix, mix_build, \
 gradle, maven, swift, terraform, dart, vcpkg, cmake_build, dotnet_build, godot, \
-unity, unreal, defold, cocos, zig, stack, cabal, sbt, nx_turbo— an unknown name is an \
+unity, unreal, defold, cocos, zig, stack, cabal, sbt, nx_turbo, platformio — an unknown name is an \
 error listing the valid ones, not a silently empty pass. cargo, gradle, maven, \
 swift, dart, mix_build, vcpkg, cmake_build, dotnet_build, godot, unity, unreal, \
-defold, cocos, zig, stack, cabal, sbt and nx_turbo are opt-in (`devp config set \
+defold, cocos, zig, stack, cabal, sbt, nx_turbo and platformio are opt-in (`devp config set \
 enable_cargo true`) and idle-gated separately by `build_idle_days`, because a \
 build directory takes far longer to get back than a dependency directory. \
 `devp config wizard` switches them on by language, and can give any one adapter \
