@@ -9,7 +9,7 @@
 // reason this is a subcommand rather than checked-in roff files that go stale.
 
 use std::fs;
-use std::io::{IsTerminal, Write};
+use std::io::Write;
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -48,7 +48,7 @@ pub fn run(command_name: Option<&str>, dir: Option<&str>, roff: bool) -> Result<
                 names.join(", ")
             );
         };
-        if roff || !std::io::stdout().is_terminal() {
+        if roff || !output::stdout_is_terminal() {
             let page = format!("devp-{name}");
             let mut out = Vec::new();
             Man::new(sub.name(page.leak() as &str)).render(&mut out)?;
@@ -66,7 +66,7 @@ pub fn run(command_name: Option<&str>, dir: Option<&str>, roff: bool) -> Result<
         // on the other end of a pipe. On Windows there is no `man` to pipe into at
         // all, so the markup was the whole experience. Redirected output still gets
         // roff, so `devp man > devp.1` and `devp man | man -l -` are unchanged.
-        if roff || !std::io::stdout().is_terminal() {
+        if roff || !output::stdout_is_terminal() {
             let mut out = Vec::new();
             Man::new(command).render(&mut out)?;
             std::io::stdout().write_all(&out)?;

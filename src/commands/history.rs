@@ -389,8 +389,6 @@ fn print_one_pass(passes: &[Pass], number: usize) -> Result<()> {
 
 /// The directory list, grouped under the repository each one belonged to.
 fn print_directories(dirs: &[PrunedDir], number: usize) {
-    use std::io::IsTerminal;
-
     output::print_header("Directories");
 
     let mut grouped: Vec<(&PathBuf, Vec<&PrunedDir>)> = Vec::new();
@@ -406,7 +404,7 @@ fn print_directories(dirs: &[PrunedDir], number: usize) {
 
     // Only a terminal has a scrollback to overflow. Redirected or piped, the caller has
     // asked for the whole thing and has somewhere to put it.
-    let budget = if std::io::stdout().is_terminal() {
+    let budget = if output::stdout_is_terminal() {
         DETAIL_DIRS_SHOWN
     } else {
         usize::MAX

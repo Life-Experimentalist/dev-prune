@@ -661,6 +661,13 @@ fn split_art_line(line: &str) -> (&str, &str) {
     line.split_at(ART_SPLIT.min(line.len()))
 }
 
+/// Whether a person is reading stdout. True while the pager is holding it too, since the
+/// text it collects is shown on the terminal afterwards.
+pub fn stdout_is_terminal() -> bool {
+    use std::io::IsTerminal;
+    crate::pager::active() || std::io::stdout().is_terminal()
+}
+
 /// Print the one-line credit, if anything is going to read it.
 ///
 /// Gated on stdout being a terminal, which is the whole of the logic — a person watching
@@ -670,8 +677,7 @@ fn split_art_line(line: &str) -> (&str, &str) {
 /// [`constants::ATTRIBUTION_LINE`] or delete this function, and nothing anywhere will
 /// notice or complain.
 pub fn print_attribution() {
-    use std::io::IsTerminal;
-    if std::io::stdout().is_terminal() {
+    if stdout_is_terminal() {
         println!("{}", crate::constants::ATTRIBUTION_LINE.dimmed());
     }
 }

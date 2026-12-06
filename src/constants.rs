@@ -1180,3 +1180,8 @@ pub const SECRET_PREFIXES: &[&str] = &[
 pub const SECRET_MIN_BODY: usize = 16;
 /// How many failed repositories `doctor` and `daemon status` name before counting.
 pub const FAILURES_LISTED: usize = 5;
+
+/// Prefix of the scratch file long output is collected in before the pager opens it.
+/// Created in the temp directory, and gone as soon as the pager closes (Windows deletes it
+/// on close, Unix unlinks it at once) so a crash leaves nothing behind.
+pub const PAGER_SCRATCH_PREFIX: &str = "devp-page-";

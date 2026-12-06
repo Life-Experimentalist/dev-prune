@@ -17,6 +17,7 @@ pub mod installs;
 pub mod json;
 pub mod lock;
 pub mod output;
+pub mod pager;
 pub mod parallel;
 pub mod pathenv;
 pub mod receipt;
@@ -940,6 +941,10 @@ fn auto_setup_allowed(args: &[String]) -> bool {
 pub fn run_cli() {
     restore_sigpipe();
 
+    // Before anything prints, including the banner `normalize_args` draws for `--help`.
+    let raw_args: Vec<String> = std::env::args().collect();
+    let _paged = pager::begin(&raw_args);
+
     let args = normalize_args();
 
     // The scheduler's preferred registration points at devpw.exe, the GUI-subsystem
@@ -957,9 +962,27 @@ pub fn run_cli() {
     }
 
     if auto_setup_allowed(&args) {
-        setup::auto_setup_if_due();
+        // It can ask a question, which has to reach the terminal and not the page.
+        pager::paused(setup::auto_setup_if_due);
     }
-    let cli = Cli::parse_from(args);
+    let cli = match Cli::try_parse_from(args) {
+        Ok(cli) => cli,
+        Err(e) => {
+            // `--help` is printed by clap, which decides on colour by asking whether
+            // stdout is a terminal. While the pager holds stdout it is not, so the help
+            // would reach the page without any.
+            if pager::active() && !e.use_stderr() {
+                if colored::control::SHOULD_COLORIZE.should_colorize() {
+                    print!("{}", e.render().ansi());
+                } else {
+                    print!("{}", e.render());
+                }
+                pager::exit(e.exit_code());
+            }
+            pager::finish();
+            e.exit()
+        }
+    };
 
     // After parsing, so `--version` and `--help` never pay for it, and before anything
     // is printed, because every heading past this line is drawn in whatever it settles
@@ -1189,6 +1212,8 @@ pub fn run_cli() {
     };
 
     if let Err(e) = result {
+        // Whatever the command managed to print comes first, then the error under it.
+        pager::finish();
         if is_broken_pipe(&e) {
             std::process::exit(exit_code::OK);
         }
