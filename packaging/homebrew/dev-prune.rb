@@ -5,26 +5,26 @@
 class DevPrune < Formula
   desc "Universal, lockfile-safe workspace pruner and background dependency cleaner"
   homepage "https://devprune.vkrishna04.me"
-  version "1.24.0"
+  version "1.25.0"
   license "Apache-2.0"
 
   on_macos do
     if Hardware::CPU.arm?
-      url "https://github.com/Life-Experimentalist/dev-prune/releases/download/v1.24.0/dev-prune-v1.24.0-darwin-arm64.tar.gz"
-      sha256 "094f5aa163438d3ce9603185358f56cd0b0bd5bdfced6d79436991da8de35e11"
+      url "https://github.com/Life-Experimentalist/dev-prune/releases/download/v1.25.0/dev-prune-v1.25.0-darwin-arm64.tar.gz"
+      sha256 "2da3eeb01d2fa829e59a6ce683dd4a353fdb5936ca81e496f3cf8dbbb0552ab9"
     else
-      url "https://github.com/Life-Experimentalist/dev-prune/releases/download/v1.24.0/dev-prune-v1.24.0-darwin-x64.tar.gz"
-      sha256 "7eec508ad5acc0d4a0dee94c542e6f22939b3189ede375bac8e340967003007d"
+      url "https://github.com/Life-Experimentalist/dev-prune/releases/download/v1.25.0/dev-prune-v1.25.0-darwin-x64.tar.gz"
+      sha256 "49d288baa1909cccbef86cfda8698e06d55c0fd30e4d57c16a9a87c2bd06444c"
     end
   end
 
   on_linux do
     if Hardware::CPU.arm?
-      url "https://github.com/Life-Experimentalist/dev-prune/releases/download/v1.24.0/dev-prune-v1.24.0-linux-arm64.tar.gz"
-      sha256 "97f03d873ffee8d4ed4ad9d26ab315214232a9f715be13414e9082f6292dab24"
+      url "https://github.com/Life-Experimentalist/dev-prune/releases/download/v1.25.0/dev-prune-v1.25.0-linux-arm64.tar.gz"
+      sha256 "f0f6e25257a91d3f999cd6014f16e1fdcdf62d40c577352596c86fa20775ca50"
     else
-      url "https://github.com/Life-Experimentalist/dev-prune/releases/download/v1.24.0/dev-prune-v1.24.0-linux-x64.tar.gz"
-      sha256 "b44ce53bb38ed6aa797f2ceb15493e0c1af1948d4112fbc575c04488765b9adc"
+      url "https://github.com/Life-Experimentalist/dev-prune/releases/download/v1.25.0/dev-prune-v1.25.0-linux-x64.tar.gz"
+      sha256 "150ec356b7d5ee35827e610f8e7124d68e131c1bac80bf623d5e10059d57924f"
     end
   end
 
