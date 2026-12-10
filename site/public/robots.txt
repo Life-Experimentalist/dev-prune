@@ -1,5 +1,6 @@
 User-agent: *
 Allow: /
+Content-Signal: search=yes, ai-input=yes, ai-train=yes
 
 # The whole site is prerendered HTML: one landing page and a set of static guides under
 # /blog/. Nothing is gated, nothing needs JavaScript, and AI crawlers are explicitly
