@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **The bundled JSON library is updated** (serde_json 1.0.157). That closes three
+  advisories (RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659), including a
+  possible stack overflow when parsing untrusted JSON.
+
 ## [1.25.0] - 2026-12-07
 
 ### Added
