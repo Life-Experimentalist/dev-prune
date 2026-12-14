@@ -127,7 +127,9 @@ ${JSON.stringify(jsonLd, null, 2)}
       </header>
 
       <main id="main" class="doc-main">
+<!--email_off-->
 ${main}
+<!--/email_off-->
       </main>
 
       <footer class="footer">
@@ -177,7 +179,7 @@ function articleJsonLd(post) {
       datePublished: UPDATED,
       dateModified: UPDATED,
       mainEntityOfPage: url,
-      author: { '@type': 'Person', name: 'VKrishna04', url: 'https://vkrishna04.me' },
+      author: { '@type': 'Person', name: 'VKrishna04', url: 'https://vkrishna04.me/' },
       publisher: { '@type': 'Organization', name: 'dev-prune', url: SITE },
     },
     {
@@ -375,7 +377,7 @@ write(
           datePublished: UPDATED,
           dateModified: UPDATED,
           mainEntityOfPage: `${SITE}${REFERENCE.url}`,
-          author: { '@type': 'Person', name: 'VKrishna04', url: 'https://vkrishna04.me' },
+          author: { '@type': 'Person', name: 'VKrishna04', url: 'https://vkrishna04.me/' },
           publisher: { '@type': 'Organization', name: 'dev-prune', url: SITE },
         },
         {
