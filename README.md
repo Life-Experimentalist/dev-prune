@@ -1241,3 +1241,5 @@ answer the file header does.
 > set update_check false`. Because `auto_update` is on by default, a newer release that
 > check finds is downloaded and verified at the end of a prune pass; `devp config set
 > auto_update false` leaves that to you. Full detail in [docs/PRIVACY.md](docs/PRIVACY.md).
+
+More projects: https://vkrishna04.me/projects
