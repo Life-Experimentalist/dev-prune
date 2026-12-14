@@ -831,7 +831,7 @@ you delete it.</p>
 <p>dev-prune runs <code>npm ci --dry-run --ignore-scripts</code> (or the pnpm, yarn or bun
 equivalent) before touching anything, keeps the directory when that exits non-zero, and
 records what it removed so <code>devp restore --last-run</code> can put the whole pass
-back. <a href="/stress-testing-dev-prune/">Stress-testing dev-prune</a> shows the
+back. <a href="/blog/stress-testing-dev-prune/">Stress-testing dev-prune</a> shows the
 round-trip on real installs, byte for byte.</p>
 
 <h2>Trying it takes one dry run</h2>
@@ -843,7 +843,7 @@ devp run --dry-run</code></pre>
 <p>The dry run deletes nothing and prints every candidate with the lockfile that proves it
 rebuildable. The fuller comparison, including <code>cargo-sweep</code>,
 <code>rimraf</code> and a cron job, is at
-<a href="/vs/">dev-prune vs the alternatives</a>.</p>
+<a href="/blog/vs/">dev-prune vs the alternatives</a>.</p>
 `,
     faq: [
       {
@@ -901,7 +901,7 @@ or systemd user timers.</p>
 holding packages that were installed but never written to the lockfile is
 indistinguishable from a clean one until it is gone. dev-prune treats the lockfile check
 as the deletion criterion rather than a warning, and it refuses rather than guessing. In
-<a href="/stress-testing-dev-prune/">a logged stress pass</a>, the verification and the
+<a href="/blog/stress-testing-dev-prune/">a logged stress pass</a>, the verification and the
 undo log round-tripped half a gigabyte of real installs: pruned, then restored with
 <code>devp restore --last-run</code>, including a uv environment rebuilt on the recorded
 Python version.</p>
@@ -911,13 +911,13 @@ Python version.</p>
 <p>Neither kondo nor dev-prune is the best answer there.
 <code>cargo sweep --time 30</code> removes stale artefacts from <code>target/</code>
 while keeping the current build, which is more surgical than deleting the directory
-whole. <a href="/cargo-target-directory-size/">Why target/ gets so big</a> has the
+whole. <a href="/blog/cargo-target-directory-size/">Why target/ gets so big</a> has the
 detail.</p>
 
 <h2>"I just want to look and decide"</h2>
 
 <p>Then you do not want an alternative: that is kondo's home ground, and for the
-Node-only version of it, <a href="/npkill-alternative/">npkill</a> is also excellent.
+Node-only version of it, <a href="/blog/npkill-alternative/">npkill</a> is also excellent.
 Interactive tools are the right answer whenever you are present. The line to hold is
 that a tool whose safety is a prompt should never run where nobody sees the prompt.</p>
 
@@ -929,7 +929,7 @@ devp run --dry-run</code></pre>
 
 <p>Nothing is deleted; every candidate is listed with the lockfile that proves it
 rebuildable. The full comparison, including <code>rimraf</code> and a cron job, is at
-<a href="/vs/">dev-prune vs the alternatives</a>.</p>
+<a href="/blog/vs/">dev-prune vs the alternatives</a>.</p>
 `,
     faq: [
       {
