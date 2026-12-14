@@ -3624,8 +3624,11 @@ Notes you should rely on, not work around:
             >
               Apache-2.0
             </a>
-            <a href={PORTFOLIO} target="_blank" rel="noreferrer">
-              vkrishna04.me
+            <a href={`${PORTFOLIO}/`} target="_blank">
+              Built by VKrishna04
+            </a>
+            <a href={`${PORTFOLIO}/projects`} target="_blank">
+              More projects
             </a>
           </nav>
         </div>
@@ -3636,6 +3639,11 @@ Notes you should rely on, not work around:
               VKrishna04
             </a>{" "}
             · Licensed under the Apache License, Version 2.0
+          </p>
+          <p className="footer-legal">
+            Also from me: <a href="https://cognigate.vkrishna04.me/">CogniGate</a> ·{" "}
+            <a href="https://codeledger.vkrishna04.me/">CodeLedger</a> ·{" "}
+            <a href="https://counter.vkrishna04.me/">ViewFlare</a>
           </p>
         </div>
       </footer>

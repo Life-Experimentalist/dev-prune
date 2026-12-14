@@ -143,13 +143,19 @@ ${main}
             <a href="/reference/">Reference</a>
             <a href="https://github.com/Life-Experimentalist/dev-prune" target="_blank" rel="noreferrer">GitHub</a>
             <a href="https://github.com/Life-Experimentalist/dev-prune/blob/main/docs/README.md" target="_blank" rel="noreferrer">Docs</a>
-            <a href="https://vkrishna04.me" target="_blank" rel="noreferrer">vkrishna04.me</a>
+            <a href="https://vkrishna04.me/" target="_blank">Built by VKrishna04</a>
+            <a href="https://vkrishna04.me/projects" target="_blank">More projects</a>
           </nav>
         </div>
         <div class="container">
           <p class="footer-legal">
             Copyright 2026 <a href="https://vkrishna04.me" target="_blank" rel="noreferrer">VKrishna04</a>
             · Licensed under the Apache License, Version 2.0
+          </p>
+          <p class="footer-legal">
+            Also from me: <a href="https://cognigate.vkrishna04.me/">CogniGate</a> ·
+            <a href="https://codeledger.vkrishna04.me/">CodeLedger</a> ·
+            <a href="https://counter.vkrishna04.me/">ViewFlare</a>
           </p>
         </div>
       </footer>
