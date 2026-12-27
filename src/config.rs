@@ -1893,7 +1893,7 @@ impl RestoreRate {
     /// Bytes per second, or `None` when the record cannot support the division.
     pub fn bytes_per_sec(&self) -> Option<f64> {
         (self.samples > 0 && self.millis > 0 && self.bytes > 0)
-            .then(|| self.bytes as f64 * 1000.0 / self.millis as f64)
+            .then_some(self.bytes as f64 * 1000.0 / self.millis as f64)
     }
 }
 
