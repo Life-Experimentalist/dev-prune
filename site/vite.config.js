@@ -4,6 +4,7 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { createHash } from 'node:crypto';
+import { countAdapters } from './adapter-count.mjs';
 
 // GitHub Pages cannot send response headers, so the policy rides in a <meta> tag. The
 // only inline script is the pre-paint theme resolver in index.html, and it has to stay
@@ -56,6 +57,7 @@ function contentSecurityPolicy() {
 export default defineConfig({
   plugins: [react(), contentSecurityPolicy()],
   base: '/',
+  define: { __ADAPTER_COUNT__: countAdapters() },
   build: {
     outDir: 'dist',
     emptyOutDir: true,

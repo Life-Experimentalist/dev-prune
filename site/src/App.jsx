@@ -1941,7 +1941,7 @@ Notes you should rely on, not work around:
 
             <div className="hero-stats">
               <div>
-                <strong>25</strong>
+                <strong>{__ADAPTER_COUNT__}</strong>
                 <span>package managers</span>
               </div>
               <div>
