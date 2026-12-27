@@ -649,18 +649,24 @@ fn newest_lockfile_owner(
             let newest = a
                 .lockfiles()
                 .iter()
-                .filter_map(|f| std::fs::metadata(project_path.join(f)).ok()?.modified().ok())
+                .filter_map(|f| {
+                    std::fs::metadata(project_path.join(f))
+                        .ok()?
+                        .modified()
+                        .ok()
+                })
                 .max()?;
             Some((newest, a.name().to_string()))
         })
         // Ties keep the earlier adapter in `get_all_adapters()` order, so the choice is
         // deterministic when two lockfiles share a timestamp.
-        .fold(None::<(std::time::SystemTime, String)>, |best, cur| {
-            match best {
+        .fold(
+            None::<(std::time::SystemTime, String)>,
+            |best, cur| match best {
                 Some(b) if b.0 >= cur.0 => Some(b),
                 _ => Some(cur),
-            }
-        })
+            },
+        )
         .map(|(_, name)| name)
 }
 
