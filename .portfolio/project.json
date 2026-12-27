@@ -29,14 +29,14 @@
 		"Full-screen terminal dashboards for status, prune selection and configuration, each with a plain-text fallback and a DEV_PRUNE_NO_TUI switch for agents driving a terminal.",
 		"Schedules its own passes natively on each platform: Windows Task Scheduler, launchd on macOS, systemd user timers on Linux.",
 		"Teaches AI assistants to drive it: devp skill exports a Claude skill and writes the matching rules file for 16 editors and agents, Cursor, Copilot, Zed and Gemini CLI included.",
-		"Speaks 12 languages end to end, from the confirmation prompts to the size report."
+		"Prints its headings and summary lines in 12 languages."
 	],
 	"metrics": [
 		{ "label": "Package managers", "value": "38", "detail": "Each with a read-only rebuild proof; the twenty build and engine adapters are opt-in." },
 		{ "label": "Cache managers", "value": "31", "detail": "Global caches sized and cleared by devp caches." },
-		{ "label": "Interface languages", "value": "12", "detail": "Prompts, reports and help, end to end." },
+		{ "label": "Interface languages", "value": "12", "detail": "Headings and summary lines; prompts and help stay English." },
 		{ "label": "Editor skill targets", "value": "16", "detail": "devp skill --agent writes the right rules file for each editor." },
-		{ "label": "Container engines", "value": "5", "detail": "docker, podman, nerdctl, finch and Apple's container, report-only." }
+		{ "label": "Container engines", "value": "5", "detail": "docker, podman, nerdctl, finch and Apple's container. Cleared only when you name the engine." }
 	],
 	"links": {
 		"repo": "https://github.com/Life-Experimentalist/dev-prune",

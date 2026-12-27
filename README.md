@@ -449,7 +449,8 @@ closes the table, and the report ends by saying out loud that nothing in it was 
 Container engines are listed after that total rather than inside it, each on one line with
 what the engine itself calls reclaimable and the `devp caches docker` that breaks it down.
 They are kept out of the package-manager total deliberately: images, volumes and build
-cache are a different kind of thing, and dev-prune never deletes any of them.
+cache are a different kind of thing, and dev-prune clears them only when you name the
+engine.
 
 A cache lives outside every repository and is shared by all of them, so no single
 lockfile can prove it recoverable — and it is what makes `devp restore` fast. `devp
@@ -902,7 +903,7 @@ not universally wanted, and leaves `allow_manifest_rewrite` — the one recommen
 that edits files Git tracks — named, explained and off unless you add
 `--with-cautious`. `devp config show` lists whatever you have not taken yet.
 
-Forty-three settings, in the seven groups the configurator asks them in — the order the
+Forty-seven settings, in the seven groups the configurator asks them in — the order the
 decisions actually arrive in. Every key, with its full description and range, is in the
 [CLI reference](docs/CLI_REFERENCE.md#8-devp-config-action).
 
@@ -911,6 +912,7 @@ decisions actually arrive in. Every key, with its full description and range, is
 | Key | Default | Meaning |
 | :--- | :---: | :--- |
 | `language` | `en` | One of twelve catalogues — `en`, `zh`, `hi`, `te`, `ta`, `kn`, `ml`, `bn`, `mr`, `gu`, `pa`, `sa`. Only dev-prune's own headings and summary lines move; `--json`, exit codes, flag names, config keys and adapter names are English in every one, so nothing a script reads changes. `DEV_PRUNE_LANG` overrides it for one command. See [TRANSLATIONS.md](docs/TRANSLATIONS.md) |
+| `recommendations` | `true` | Whether a dry run ends by naming the switched-off opt-in adapters that would have found something. Changes nothing about what is scanned or deleted |
 
 **What gets pruned** — the size and age of what a pass considers at all.
 
@@ -938,7 +940,7 @@ rather than downloading. That is the whole reason each one is a switch.
 | :--- | :---: | :--- |
 | `enable_cargo` … `enable_platformio` | `false` | Turn on an opt-in build-tool adapter; `build_idle_days` (`45`) gates all twenty |
 
-**Shared download caches** — one key, because the cap only ever marks.
+**Shared download caches** — the cap only ever marks; the trim is off until you turn it on.
 
 | Key | Default | Meaning |
 | :--- | :---: | :--- |

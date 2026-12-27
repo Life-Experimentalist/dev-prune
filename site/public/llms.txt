@@ -56,9 +56,10 @@ switch them on; and directories a repository *declares* through `prunable.direct
 (see below), where the required `rebuild` command supplies the proof a lockfile
 cannot. It is not a generic disk cleaner: directories outside registered Git
 repositories are never touched. Machine-wide package caches are *reported* by
-`devp caches` (with the vendor's own clear command) and never deleted by anything that
+`devp caches` (with the vendor's own clear command) and not deleted by anything that
 runs on its own, because a shared cache cannot be proven recoverable by any one lockfile
-and it is what makes restore fast. Container engines are reported the same way by
+and it is what makes restore fast. The one exception is opt-in: `cache_auto_trim`, off by
+default, empties an oversized Go build or ccache cache. Container engines are reported the same way by
 `devp caches docker`, and nothing that runs on its own will ever touch one.
 `devp caches clear <manager>` empties a cache when you type it, and
 `devp caches clear <engine>` runs Docker's or Podman's own narrow prune commands when you
@@ -619,8 +620,9 @@ with a `git clone` of possibly-untrusted code.
 - Never deletes build outputs (`dist/`, `.next/`, compiled artifacts) — no lockfile
   proves them rebuildable.
 - Never deletes a machine-wide cache on its own. `devp caches` reports them with each
-  vendor's own clear command, and `devp caches clear` empties one only when you type it —
-  no scheduler, Git hook or prune pass ever touches one.
+  vendor's own clear command, and `devp caches clear` empties one only when you type it.
+  The one opt-in exception is `cache_auto_trim` (off by default), which lets a pass empty
+  the Go build cache or the ccache cache when it is over `cache_limit_gib`.
 - Never deletes container disk on its own. No prune pass, scheduler or Git hook reaches
   an engine, and `devp caches clear all` does not either. `devp caches clear docker` does,
   when you name it and answer the prompt.
@@ -782,7 +784,7 @@ directory; hardlink awareness changes accounting, never what is deleted.
 
 Global settings live in `%APPDATA%\dev-prune` (Windows),
 `~/Library/Application Support/dev-prune` (macOS), `$XDG_CONFIG_HOME/dev-prune` (Linux).
-Forty-three keys, all readable with `devp config get <key>` and writable with
+Forty-seven keys, all readable with `devp config get <key>` and writable with
 `devp config set <key> <value>`. They fall into seven groups, and `devp config wizard`
 walks them in this order:
 
@@ -910,7 +912,7 @@ system's locale is deliberately never consulted, so the choice is made once by a
 person and stays made. English is the only catalogue a native speaker has reviewed;
 `devp config set language <code>` says so when the one you picked has not been.
 
-`devp config wizard` opens all forty-three in a full-screen configurator, one
+`devp config wizard` opens all forty-seven in a full-screen configurator, one
 category per screen — the
 `devp trust` declaration first, then every setting, then a summary of exactly what
 will be written. Enter is the "keep going" key: it takes the recommendation on
@@ -1088,7 +1090,7 @@ https://devprune.vkrishna04.me/blog/ :
 - /blog/safe-to-delete-node-modules/ — is it safe to delete `node_modules`, and how to check
 - /blog/delete-node-modules-all-projects/ — clearing `node_modules` across a whole machine
 - /blog/reclaim-disk-space-developer-machine/ — where a developer machine's disk actually goes
-- /blog/clear-package-manager-cache/ — the right clear command for thirteen managers
+- /blog/clear-package-manager-cache/ — the right clear command for ten managers
 - /blog/delete-venv-safely/ — deleting `.venv` for uv, Poetry, PDM, Pipenv and plain venv
 - /blog/cargo-target-directory-size/ — why Rust's `target/` grows, and what to delete
 - /blog/vs/ — an honest comparison with kondo, npkill, cargo-sweep, rimraf and a cron job

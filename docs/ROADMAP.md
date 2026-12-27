@@ -77,7 +77,7 @@ written down, and the answer to "will you add X" is yes, here is the recipe.
 - **More adapters.** The trait, registration and test recipe are in
   [`ADDING_ADAPTERS.md`](ADDING_ADAPTERS.md), and the opt-in mechanism (`opt_in()`,
   `enable_*` settings, `build_idle_days`) already exists for anything whose deletion
-  costs a recompile rather than a download. Thirty-six ship as of 1.23.0, and the obvious
+  costs a recompile rather than a download. Thirty-eight ship today, and the obvious
   ecosystems are covered — what is left is the awkward one. **Nix**: `result` symlinks
   are already refused for being symlinks, and a real adapter would have to reason about
   the store, which is a different kind of problem from "a lockfile says this comes back".
@@ -150,8 +150,10 @@ product.
 - **Clearing a cache from anything that runs on its own** — a prune pass, the scheduler,
   a Git hook. A cache is shared by every project on the machine, so no single lockfile
   can prove it recoverable, which is the bar every automatic deletion in dev-prune has to
-  clear. `devp caches clear <manager>` exists and empties one after asking, but only ever
-  because you typed it.
+  clear. `devp caches clear <manager>` exists and empties one after asking, because you
+  typed it. The one exception is opt-in and off by default: `cache_auto_trim` lets a pass
+  empty the Go build cache or the ccache cache when one is over `cache_limit_gib`. Losing
+  either costs recompile time and nothing else.
 - **Accounts, cloud sync, telemetry, a subscription tier, ads, or a web dashboard.**
   Proposed as growth surface. dev-prune is a local binary that deletes local directories:
   it has no server, sends nothing anywhere, and nothing about reclaiming disk space needs
@@ -226,8 +228,9 @@ because a command whose guarantee holds for some of its arguments has no guarant
   that it deletes nothing it cannot prove comes back from a lockfile, and none of those
   have one. Shipping them under the same command would mean the promise on the front page
   no longer covered everything the command does, which is a worse outcome than not
-  shipping them. Machine-wide stores that *are* package-manager caches are reported —
-  never deleted on a schedule — by `devp caches`, and that is the boundary.
+  shipping them. Machine-wide stores that *are* package-manager caches are reported by
+  `devp caches` and stay off the schedule, apart from the opt-in `cache_auto_trim` above.
+  That is the boundary.
 - **A desktop GUI.** The interactive parts of dev-prune are terminal views sitting next
   to the terminal work they belong to, and the VS Code extension already covers "I want a
   button" inside the editor that is open anyway. A standalone window would be a second

@@ -150,7 +150,7 @@
             "description": "Universal, lockfile-safe workspace pruner and background dependency cleaner. Deletes node_modules, .venv, target, vendor, Pods and deps from idle Git repositories only after the package manager confirms a lockfile can rebuild them.",
             "featureList": [
               "Lockfile-verified deletion that no flag can bypass",
-              "Thirty-eight adapters: npm, pnpm, yarn, bun, deno, uv, poetry, pdm, pipenv, pip/venv, pycache, pixi, go, composer, bundler, cocoapods, mix, terraform, and opt-in cargo, gradle, maven, swift, dart, mix_build, vcpkg, cmake_build, dotnet_build, godot, unity, unreal, defold, cocos, zig, stack, cabal, sbt, nx_turbo, platformio and platformio",
+              "Thirty-eight adapters: npm, pnpm, yarn, bun, deno, uv, poetry, pdm, pipenv, pip/venv, pycache, pixi, go, composer, bundler, cocoapods, mix, terraform, and opt-in cargo, gradle, maven, swift, dart, mix_build, vcpkg, cmake_build, dotnet_build, godot, unity, unreal, defold, cocos, zig, stack, cabal, sbt, nx_turbo and platformio",
               "Any adapter can be switched off individually with disabled_adapters",
               "Any number of ecosystems per repository, at any depth",
               "Idle detection from git log and source file modification times",
@@ -250,7 +250,7 @@
                 "name": "Does dev-prune touch anything outside my repositories?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "A prune never does: it stays inside registered repositories and never crosses a .git boundary. The machine-wide package caches — ~/.npm, ~/.cargo, ~/.m2, ~/.gradle and the rest — are a separate, explicit command. devp caches reports what each one holds, and only devp caches clear <manager> removes one, after showing what goes and asking."
+                  "text": "A prune never does: it stays inside registered repositories and never crosses a .git boundary. The machine-wide package caches — ~/.npm, ~/.cargo, ~/.m2, ~/.gradle and the rest — are a separate, explicit command. devp caches reports what each one holds, and only devp caches clear <manager> removes one, after showing what goes and asking. The one exception is opt-in: cache_auto_trim, off by default, lets a pass empty the Go build cache or the ccache cache when it is over the size limit."
                 }
               },
               {

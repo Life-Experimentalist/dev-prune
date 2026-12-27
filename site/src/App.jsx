@@ -2208,7 +2208,7 @@ Notes you should rely on, not work around:
 
             <div className="info-card eco-contribute">
               <h3>
-                <Puzzle size={18} /> Thirty-eight would be better than
+                <Puzzle size={18} /> Thirty-nine would be better than
                 thirty-eight
               </h3>
               <p>
@@ -3316,7 +3316,10 @@ Notes you should rely on, not work around:
                 <code>~/.m2</code>, <code>~/.gradle</code> and the rest) are a
                 separate, explicit command: <code>devp caches</code> reports
                 them and only <code>devp caches clear &lt;manager&gt;</code>{" "}
-                removes one, after confirming. Maven&rsquo;s{" "}
+                removes one, after confirming. The one exception is opt-in:{" "}
+                <code>cache_auto_trim</code>, off by default, lets a pass empty
+                the Go build cache or the ccache cache when it is over the size
+                limit. Maven&rsquo;s{" "}
                 <code>~/.m2/repository</code> is the one it will not remove even
                 then: <code>mvn install:install-file</code> puts artifacts there
                 that exist in no remote, so dev-prune sizes it, prints the

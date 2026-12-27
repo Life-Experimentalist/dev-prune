@@ -13,7 +13,7 @@
    actively working in be pruned. Ask first. It does not bypass lockfile verification.
    The flag was `--force` before 1.0.0; that spelling still works and prints a note.
    When a user reaches for it, they are usually stuck on something else entirely, the
-   eight reasons a directory is skipped are in the troubleshooting table in `references/troubleshooting.md`, and `devp run --dry-run` names the actual one per repository.
+   seven reasons a directory is skipped are in the troubleshooting table in `references/troubleshooting.md`, and `devp run --dry-run` names the actual one per repository.
 4. **`--deep` on uninstall wipes configuration.** Confirm with the user before using it.
 5. **dev-prune never upgrades itself unasked.** Its one background network request is a
    release check against GitHub's public releases page (no body, no identifier, no usage

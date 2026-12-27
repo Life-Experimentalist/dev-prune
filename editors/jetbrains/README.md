@@ -3,8 +3,8 @@
 A file-type micro-plugin: `.devprune.json` and `ignore.devprune.json` get the dev-prune
 icon in the project tree of every JetBrains IDE (IntelliJ IDEA, WebStorm, PyCharm,
 RustRover, GoLand, …). The files remain JSON to the IDE, so schema completion and
-validation — from the `$schema` link the CLI writes, or from SchemaStore once the
-[catalog entry](../../docs/IDE_INTEGRATION.md) is merged — are untouched.
+validation — from the `$schema` link the CLI writes, or from its
+[SchemaStore catalog entry](../../docs/IDE_INTEGRATION.md) — are untouched.
 
 ## Building
 

@@ -349,7 +349,7 @@ looking at before deciding whether any of this is a problem you have.</p>
     slug: 'clear-package-manager-cache',
     title: 'Clearing package manager caches, safely',
     description:
-      'The right command for npm, pnpm, yarn, bun, uv, pip, cargo, go, Maven, Gradle, NuGet, vcpkg and Conan — and why you should clear them less often than you think.',
+      'The right command for npm, pnpm, yarn, bun, uv, pip, cargo, go, Maven and Gradle — and why you should clear them less often than you think.',
     keywords:
       'clear npm cache, pnpm store prune, go clean modcache, cargo registry cache size, clear pip cache',
     body: `
@@ -417,18 +417,19 @@ you actually need the space rather than as part of a routine.</p>
 
 <h2>Seeing all of them at once</h2>
 
-<p>This is why <a href="/">dev-prune</a> never touches a cache during a prune, and instead
-gives caches their own command:</p>
+<p>This is why <a href="/">dev-prune</a> leaves caches out of a prune by default and gives
+them their own command:</p>
 
 <pre><code>devp caches</code></pre>
 
-<p>It reports sixteen caches across thirteen managers — npm, pnpm, yarn, bun, uv, pip,
-cargo, go, Maven, Gradle, NuGet, vcpkg and Conan — with the size of each and the exact
+<p>It reports the caches of thirty-one managers, including npm, pnpm, yarn, bun, uv, pip,
+cargo, go, Maven, Gradle, NuGet, vcpkg and Conan, with the size of each and the exact
 command that clears it, asking the manager itself where its cache lives rather than
 guessing at a path. <code>devp caches clear &lt;manager&gt;</code> empties one when you type
 it, after showing what goes and asking. A shared cache cannot be proven recoverable by any
-one project's lockfile, so it is never part of an automatic pass. That is the whole
-design.</p>
+one project's lockfile, so an automatic pass leaves it alone. The one
+exception is opt-in: <code>cache_auto_trim</code>, off by default, lets a pass empty the Go
+build cache or the ccache cache when it is over the size limit you set.</p>
 `,
     faq: [
       {
@@ -437,7 +438,7 @@ design.</p>
       },
       {
         q: 'How do I check how big my package manager caches are?',
-        a: 'Each manager can tell you where its cache lives — npm config get cache, pnpm store path, go env GOMODCACHE, uv cache dir — and you can size that directory. devp caches does it for sixteen caches across thirteen managers in one command, including the ones with no cache-size subcommand of their own.',
+        a: 'Each manager can tell you where its cache lives — npm config get cache, pnpm store path, go env GOMODCACHE, uv cache dir — and you can size that directory. devp caches does it for thirty-one managers in one command, including the ones with no cache-size subcommand of their own.',
       },
       {
         q: 'Should I clear caches and delete node_modules at the same time?',
@@ -733,7 +734,8 @@ you would rather be told "no" than be surprised.</strong> The differences that m
   <li><strong>Thirty-eight adapters, not one.</strong> npm, pnpm, yarn, bun, Deno;
     uv, Poetry, PDM, Pipenv, venv, pycache, pixi; Go, Composer, Bundler, Mix, CocoaPods,
     Terraform, all on by default. Cargo, Gradle, Maven, sbt, SwiftPM, Dart, .NET, Zig,
-    Stack, Cabal, PlatformIO, <code>_build</code> for Mix, vcpkg, CMake and the game-engine import
+    Stack, Cabal, PlatformIO, <code>_build</code> for Mix, vcpkg, CMake, the Nx and
+    Turborepo task caches, and the game-engine import
     caches (Godot, Unity, Unreal, Defold, Cocos Creator) ship disabled, because their
     output is a compile rather than a download and that is a different price.</li>
   <li><strong>Idle-gated.</strong> Nothing is a candidate until its repository has gone

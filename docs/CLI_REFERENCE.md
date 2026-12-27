@@ -790,7 +790,7 @@ Also takes `--except <MANAGERS>` with `all`, and a comma-separated list as the t
     | `enable_platformio` | `false` | Turn on the opt-in PlatformIO adapter (`.pio/build/` beside a Git-tracked `platformio.ini`, plus `.pio/libdeps/` when it declares `lib_deps`; never `.pio/` as a whole; the next `pio run` writes them again) |
     | `build_idle_days` | `45` | Extra idle threshold for the opt-in build adapters (cargo, gradle, maven, swift, dart, mix_build, vcpkg, cmake_build, dotnet_build, godot, unity, unreal, defold, cocos, zig, stack, cabal, sbt, nx_turbo, platformio), applied as `max(build_idle_days, idle_days)` |
 
-    **Shared download caches** — One key, because the cap only ever marks — the clearing is a command you type.
+    **Shared download caches** — The cap only ever marks: clearing is a command you type, unless you turn on `cache_auto_trim`.
 
     | Key | Default | Meaning |
     | :--- | :---: | :--- |
