@@ -179,6 +179,18 @@ function Reveal({
 // Nine channels in one flat row of tabs was a wall to read. They divide cleanly by what
 // you are actually choosing between: a one-liner that needs nothing installed, a package
 // manager you already use, or the archive itself.
+// Dry run from a temporary folder; the scripts live in scripts/try.sh and try.ps1.
+const TRY_COMMANDS = {
+  windows: {
+    label: "Windows (PowerShell)",
+    cmd: "iwr -useb https://devprune.vkrishna04.me/try.ps1 | iex",
+  },
+  unix: {
+    label: "macOS / Linux",
+    cmd: "curl -fsSL https://devprune.vkrishna04.me/try.sh | sh",
+  },
+};
+
 const INSTALL_GROUPS = [
   { id: "script", label: "Install script" },
   { id: "manager", label: "Package manager" },
@@ -1182,6 +1194,7 @@ function Faq({ q, children }) {
 }
 
 export default function App() {
+  const [tryOs, setTryOs] = useState("windows");
   const [installTab, setInstallTab] = useState("bash");
   const [termTab, setTermTab] = useState("run");
   const [copiedKey, setCopiedKey] = useState(null);
@@ -1429,35 +1442,55 @@ Notes you should rely on, not work around:
                 </span>
               </h1>
               <p className="hero-description">
-                <strong>dev-prune</strong> finds Git repositories you have not
-                touched in a while and deletes what their package managers can
-                rebuild — <code>node_modules</code>, <code>.venv</code>,{" "}
-                <code>target</code>, <code>vendor</code> and the rest, across
-                thirty-eight adapters from npm and pip to Composer, Bundler,
-                Mix, CocoaPods, Terraform and Python's <code>__pycache__</code>. Nothing is deleted until the
-                package manager itself confirms a lockfile can restore it.
-                Verification is not a flag you can turn off.
+                <strong>dev-prune</strong> finds repositories you have stopped
+                working in and deletes the folders a lockfile can rebuild:{" "}
+                <code>node_modules</code>, <code>.venv</code>,{" "}
+                <code>target</code>, <code>vendor</code> and the rest.
               </p>
 
-              <p className="hero-description">
-                Pruning is one command of several. The same binary restores what
-                it removed, sizes and clears the caches package managers keep
-                outside your projects, clears what Docker is holding, and shows
-                where the disk went drive by drive &mdash; one tool for every
-                dependency directory on the machine, instead of one per
-                ecosystem.
-              </p>
+              <div className="try-box" id="try">
+                <h2 className="step-title">
+                  <span>1</span> Try it. Dry run only.
+                </h2>
+                <div className="widget-channels" role="group" aria-label="Your system">
+                  {Object.entries(TRY_COMMANDS).map(([key, v]) => (
+                    <button
+                      key={key}
+                      aria-pressed={tryOs === key}
+                      className={tryOs === key ? "active" : ""}
+                      onClick={() => setTryOs(key)}
+                    >
+                      {v.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="cmd-line">
+                  <span className="cmd-prompt">$</span>
+                  <code className="cmd-code">{TRY_COMMANDS[tryOs].cmd}</code>
+                  <CopyButton
+                    id={`try-${tryOs}`}
+                    text={TRY_COMMANDS[tryOs].cmd}
+                    copied={copiedKey}
+                    onCopy={handleCopy}
+                  />
+                </div>
+                <p className="install-note">
+                  Downloads to a temporary folder, checks the SHA-256, lists what
+                  it would free, then removes itself. Nothing is deleted and
+                  nothing is installed.
+                </p>
+                <p className="install-note">
+                  Have Node or uv? Run <code>npx dev-prune init --auto</code>,
+                  then <code>npx dev-prune run --dry-run</code> (<code>uvx</code>{" "}
+                  works the same way). It asks before setting anything up (answer
+                  no), saves a list of your repositories, and skips the ones you
+                  used recently.
+                </p>
+              </div>
 
-              <p className="hero-alias">
-                <strong>
-                  The command is <code>dev-prune</code>.
-                </strong>{" "}
-                <code>devp</code> is an alias for it — the same executable
-                installed under a shorter name, purely for ease of use. Use
-                either, anywhere, interchangeably; every example below works
-                spelled both ways.
-              </p>
-
+              <h2 className="step-title">
+                <span>2</span> Like it? Install it.
+              </h2>
               <div className="install-widget" id="install">
                 <div
                   className="widget-tabs"
@@ -1522,6 +1555,30 @@ Notes you should rely on, not work around:
                 <p className="install-registry">
                   <strong>Where it comes from:</strong>{" "}
                   {installCommands[installTab].registry}
+                </p>
+              </div>
+
+              <div className="build-box" id="build">
+                <h2 className="step-title">
+                  <span>3</span> Or build it yourself
+                </h2>
+                <div className="cmd-line">
+                  <span className="cmd-prompt">$</span>
+                  <code className="cmd-code">cargo install dev-prune</code>
+                  <CopyButton
+                    id="build"
+                    text="cargo install dev-prune"
+                    copied={copiedKey}
+                    onCopy={handleCopy}
+                  />
+                </div>
+                <p className="install-note">
+                  The release binaries are not code signed yet, so Windows may
+                  warn about a downloaded one. A binary compiled on your own
+                  machine carries no download mark, so SmartScreen does not
+                  challenge it. Needs Rust 1.88+, plus the Visual Studio C++ Build Tools on Windows. To read the source first,
+                  clone <a href={REPO}>the repository</a> and run{" "}
+                  <code>cargo install --path .</code>
                 </p>
               </div>
             </div>
@@ -1639,8 +1696,8 @@ Notes you should rely on, not work around:
                         ──────────────────────────────────────────────────────────
                       </div>
                       <div className="term-line c-yellow">
-                        [↑/↓/j/k] Navigate [s] Sort [f] Filter [/] Search [p]
-                        Prune [Tab] Inspector [i] Ignore [q] Quit
+                        [↑↓ j k] Move [p] Choose to prune [Tab] Details
+                        [i] Ignore/un-ignore [q Esc] Quit
                       </div>
                       <div className="term-line c-dim">
                         <a href="/">dev-prune</a> · made with ♥ by{" "}
@@ -1955,6 +2012,50 @@ Notes you should rely on, not work around:
             </div>
           </div>
         </section>
+
+        {/* ----------------------------- interfaces ----------------------------- */}
+        <Reveal as="section" className="section" id="interfaces">
+          <div className="container">
+            <div className="section-header">
+              <h2 className="section-title">
+                One binary,{" "}
+                <span className="gradient-text">two interfaces</span>
+              </h2>
+              <p className="section-subtitle">
+                Pruning is one job of several: the same program restores what it
+                removed, clears package manager and Docker caches, and shows
+                where the disk went.
+              </p>
+            </div>
+            <div className="face-grid">
+              <div className="face-card">
+                <h3>For you</h3>
+                <p>
+                  Type a command and you get readable output. Where a choice
+                  helps, the same command opens a full-screen list you drive with
+                  the arrow keys. <code>devp</code> is a shorter alias for{" "}
+                  <code>dev-prune</code>.
+                </p>
+                <pre>{`devp status
+devp run --dry-run
+devp config
+devp restore --last-run`}</pre>
+              </div>
+              <div className="face-card">
+                <h3>For agents and scripts</h3>
+                <p>
+                  Add <code>--json</code> for one machine-readable document, no
+                  prompts and no full-screen views. A real run with{" "}
+                  <code>--json</code> must also say <code>--yes</code>.
+                </p>
+                <pre>{`devp run --dry-run --json
+devp run --json --yes
+devp status --json
+devp skill`}</pre>
+              </div>
+            </div>
+          </div>
+        </Reveal>
 
         {/* ------------------------------ problem ------------------------------ */}
         <Reveal as="section" className="section" id="how">

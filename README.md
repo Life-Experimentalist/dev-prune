@@ -84,7 +84,41 @@ see before you restore. The full reference is in [`devp restore`](docs/CLI_REFER
 
 ---
 
+## Try it first
+
+A dry run from a temporary folder. It downloads the latest release, checks its SHA-256,
+lists what a prune would free, and removes itself. Nothing is deleted or installed.
+
+```powershell
+iwr -useb https://devprune.vkrishna04.me/try.ps1 | iex
+```
+
+```bash
+curl -fsSL https://devprune.vkrishna04.me/try.sh | sh
+```
+
+With Node or uv already installed, the package runs without being installed. It asks
+before it sets anything up (answer no), keeps its repository list in the dev-prune config
+folder, and skips repositories you used recently:
+
+```bash
+npx dev-prune init --auto
+npx dev-prune run --dry-run
+```
+
+`uvx dev-prune` takes the same commands.
+
 ## Install
+
+### Build it yourself
+
+The release binaries are not code signed yet, so Windows may warn about a downloaded one.
+A binary compiled on your own machine carries no download mark, so SmartScreen does not
+challenge it. With Rust 1.88+ (and, on Windows, the Visual Studio C++ Build Tools):
+
+```bash
+cargo install dev-prune
+```
 
 ### One-liner
 

@@ -37,7 +37,7 @@ jobs:
       # the scripts have to be served from the site root. Copying them at build time
       # keeps scripts/ the single source of truth instead of maintaining two copies.
       - name: Stage the install scripts into the site
-        run: cp scripts/install.sh scripts/install.ps1 site/public/
+        run: cp scripts/install.sh scripts/install.ps1 scripts/try.sh scripts/try.ps1 site/public/
 
       - name: Build
         run: npm ci && npm run build
@@ -47,6 +47,8 @@ jobs:
         run: |
           test -s site/dist/install.sh
           test -s site/dist/install.ps1
+          test -s site/dist/try.sh
+          test -s site/dist/try.ps1
           test -s site/dist/index.html
           test -s site/dist/llms.txt
           test -s site/dist/robots.txt

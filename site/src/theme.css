@@ -303,3 +303,55 @@ body,
     animation: none;
   }
 }
+
+/* The three ways to start: try, install, build. */
+.step-title {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 1.75rem 0 0.75rem;
+  font-size: 1.15rem;
+}
+.step-title span {
+  display: inline-grid;
+  place-items: center;
+  width: 1.7rem;
+  height: 1.7rem;
+  border-radius: 50%;
+  background: var(--primary);
+  color: var(--on-primary);
+  font-size: 0.9rem;
+}
+.try-box {
+  margin: 1.5rem 0 0;
+  padding: 0 1.25rem 1rem;
+  border: 1px solid var(--primary);
+  border-radius: 14px;
+  background: var(--bg-card);
+  box-shadow: 0 0 40px var(--primary-glow);
+}
+.try-box .step-title { margin-top: 1rem; }
+.face-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 1.5rem;
+}
+.face-card {
+  padding: 1.5rem;
+  border: 1px solid var(--border-color);
+  border-radius: 14px;
+  background: var(--bg-card);
+}
+.face-card p { color: var(--text-muted); margin: 0.6rem 0 1rem; }
+.face-card pre {
+  overflow-x: auto;
+  padding: 1rem;
+  border-radius: 10px;
+  background: var(--bg-deep);
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.85rem;
+  line-height: 1.8;
+}
+
+.try-box .cmd-code,
+.build-box .cmd-code { white-space: normal; overflow-wrap: anywhere; }

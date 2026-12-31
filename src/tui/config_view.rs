@@ -1698,7 +1698,7 @@ fn render_suggestions(frame: &mut Frame, state: &mut State<'_>) {
             ("\u{2191}\u{2193}", "read"),
             ("Space", "accept one"),
             (
-                "a",
+                "Shift+Enter/a",
                 if detected {
                     "accept what you use"
                 } else {
@@ -1706,7 +1706,7 @@ fn render_suggestions(frame: &mut Frame, state: &mut State<'_>) {
                 },
             ),
             ("r", "undo"),
-            ("Enter", "on to the settings"),
+            ("Enter", "next"),
         ]),
         chunks[3],
     );
@@ -1896,8 +1896,8 @@ fn render_settings(frame: &mut Frame, state: &mut State<'_>) {
         frame.render_widget(
             footer(&[
                 ("↑↓", "move"),
-                ("Enter", "review and finish"),
-                ("a", "accept the rest & finish"),
+                ("Enter", "review"),
+                ("Shift+Enter/a", "accept all"),
                 ("q", "cancel"),
             ]),
             chunks[3],
@@ -1972,8 +1972,8 @@ fn render_settings(frame: &mut Frame, state: &mut State<'_>) {
     } else {
         &[
             ("↑↓", "move"),
-            ("Enter", "accept advice & next"),
-            ("a", "accept the rest & finish"),
+            ("Enter", "next"),
+            ("Shift+Enter/a", "accept all"),
             ("Space", "change"),
             ("r", "reset"),
             ("q/Esc", "cancel"),

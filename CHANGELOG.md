@@ -7,11 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Try dev-prune with one line, without installing it.** `iwr -useb
+  https://devprune.vkrishna04.me/try.ps1 | iex` on Windows, or `curl -fsSL
+  https://devprune.vkrishna04.me/try.sh | sh` elsewhere, runs a dry run from a temporary
+  folder, shows what would be freed, and removes itself. Nothing is deleted or installed.
+  With Node or uv, `npx dev-prune init --auto` then `npx dev-prune run --dry-run` (or
+  `uvx`) previews without a global install.
+
 ### Fixed
 
 - **The bundled JSON library is updated** (serde_json 1.0.157). That closes three
   advisories (RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659), including a
   possible stack overflow when parsing untrusted JSON.
+- The setup walkthrough's key bar names `Shift+Enter` again, next to `a`, as the way to
+  accept every suggestion.
 
 ## [1.25.0] - 2026-12-07
 

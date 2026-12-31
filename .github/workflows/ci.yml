@@ -262,6 +262,8 @@ jobs:
       # a broken product regardless of how green the Rust build is.
       - name: shellcheck install.sh
         run: shellcheck --shell=sh scripts/install.sh
+      - name: shellcheck try.sh
+        run: shellcheck --shell=sh scripts/try.sh
       - name: shellcheck changelog-section.sh
         run: shellcheck --shell=sh scripts/changelog-section.sh
       - name: shellcheck check-msrv.sh

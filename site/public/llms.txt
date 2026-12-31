@@ -77,6 +77,8 @@ installed" and change nothing).
 - Linux, macOS, and Windows under Git Bash/MSYS2/Cygwin:
   `curl -fsSL https://devprune.vkrishna04.me/install.sh | sh`
 - Windows PowerShell: `iwr -useb https://devprune.vkrishna04.me/install.ps1 | iex`
+- Dry run without installing: `curl -fsSL https://devprune.vkrishna04.me/try.sh | sh`, or on Windows `iwr -useb https://devprune.vkrishna04.me/try.ps1 | iex`
+- With Node or uv: `npx dev-prune init --auto` then `npx dev-prune run --dry-run` (or `uvx` the same way). It asks before setting anything up, and saves a repository list in its config folder
 - Windows Command Prompt: `powershell -NoProfile -ExecutionPolicy Bypass -Command "iwr -useb https://devprune.vkrishna04.me/install.ps1 | iex"`
   (same install; `devp` resolves in the next Command Prompt, not the current one)
 - npm: `npm install -g dev-prune@latest`, or `npx dev-prune status` to run it once without
